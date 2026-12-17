@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"context"
-	"github.com/Roshick/go-autumn-synchronisation/locker"
+	"github.com/Roshick/go-autumn-synchronization/locker"
 )
 
 var StackTraceLogField = "stack-trace"

@@ -1,4 +1,4 @@
-# go-autumn-synchronisation
+# go-autumn-synchronization
 
 A collection of building blocks for synchronising state between services: a generic
 cache abstraction with in-memory and Redis implementations, a cached repository that
@@ -33,7 +33,7 @@ single-instance periodic task runner.
 ## Installation
 
 ```sh
-go get github.com/Roshick/go-autumn-synchronisation
+go get github.com/Roshick/go-autumn-synchronization
 ```
 
 ## Usage
@@ -44,7 +44,7 @@ The `cache` package defines a generic key/value cache with entries, bulk reads,
 retention-aware writes and removal:
 
 ```go
-import "github.com/Roshick/go-autumn-synchronisation/cache"
+import "github.com/Roshick/go-autumn-synchronization/cache"
 
 // in-memory (single process, ignores retention)
 c := cache.NewMemoryCache[MyEntity]()
@@ -61,9 +61,9 @@ reconciled lazily:
 
 ```go
 import (
-	"github.com/Roshick/go-autumn-synchronisation/cache"
-	"github.com/Roshick/go-autumn-synchronisation/cachedrepository"
-	"github.com/Roshick/go-autumn-synchronisation/locker"
+	"github.com/Roshick/go-autumn-synchronization/cache"
+	"github.com/Roshick/go-autumn-synchronization/cachedrepository"
+	"github.com/Roshick/go-autumn-synchronization/locker"
 )
 
 repoCache := cache.NewRedisCache[MyEntity](redisURL, redisPassword, "my-repo-cache")
@@ -80,7 +80,7 @@ cr := cachedrepository.NewCachedRepository(
 
 entity, hash, err := cr.Read(ctx, "entity-name")
 err = cr.Update(ctx, "entity-name", newEntity, hash, &changeContext)
-err = cr.ReconcileAll(ctx) // full two-way synchronisation, e.g. on startup
+err = cr.ReconcileAll(ctx) // full two-way synchronization, e.g. on startup
 ```
 
 `Update` takes the hash returned by `Read`; if the entity changed in the
@@ -93,7 +93,7 @@ The `locker` package provides mutual exclusion for the cached repository and the
 periodic task runner:
 
 ```go
-import "github.com/Roshick/go-autumn-synchronisation/locker"
+import "github.com/Roshick/go-autumn-synchronization/locker"
 
 // best effort, single process
 l := locker.NewMemoryLocker()
@@ -117,7 +117,7 @@ deployment only one instance actually performs the work:
 import (
 	"time"
 
-	"github.com/Roshick/go-autumn-synchronisation/periodictask"
+	"github.com/Roshick/go-autumn-synchronization/periodictask"
 )
 
 config := periodictask.Config{
@@ -144,7 +144,7 @@ runner := periodictask.NewSingleTaskRunner(
 v1.0.0 is a breaking release. Changes from 0.x:
 
 - **Package layout**: all packages moved out of `pkg/`. Import
-  `github.com/Roshick/go-autumn-synchronisation/cache` instead of
+  `github.com/Roshick/go-autumn-synchronization/cache` instead of
   `.../pkg/cache` (same for `cachedrepository`, `locker` and `periodictask`).
 - **Context**: the deprecated `golang.org/x/net/context` import has been replaced
   with the standard library `context` everywhere. `golang.org/x/net` is no longer

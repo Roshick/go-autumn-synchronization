@@ -1,4 +1,4 @@
-module github.com/Roshick/go-autumn-synchronisation
+module github.com/Roshick/go-autumn-synchronization
 
 go 1.26.0
 

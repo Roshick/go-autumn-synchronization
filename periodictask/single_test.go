@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Roshick/go-autumn-synchronisation/locker"
+	"github.com/Roshick/go-autumn-synchronization/locker"
 	"github.com/stretchr/testify/require"
 )
 

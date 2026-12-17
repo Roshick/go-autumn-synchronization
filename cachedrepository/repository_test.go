@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Roshick/go-autumn-synchronisation/cache"
+	"github.com/Roshick/go-autumn-synchronization/cache"
 	"github.com/stretchr/testify/require"
 )
 

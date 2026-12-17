@@ -10,8 +10,8 @@ import (
 	"reflect"
 
 	"context"
-	"github.com/Roshick/go-autumn-synchronisation/cache"
-	"github.com/Roshick/go-autumn-synchronisation/locker"
+	"github.com/Roshick/go-autumn-synchronization/cache"
+	"github.com/Roshick/go-autumn-synchronization/locker"
 	aulogging "github.com/StephanHCB/go-autumn-logging"
 )
 

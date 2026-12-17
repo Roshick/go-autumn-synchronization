@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Roshick/go-autumn-synchronisation/cache"
-	"github.com/Roshick/go-autumn-synchronisation/locker"
+	"github.com/Roshick/go-autumn-synchronization/cache"
+	"github.com/Roshick/go-autumn-synchronization/locker"
 )
 
 type demoEntity struct {
