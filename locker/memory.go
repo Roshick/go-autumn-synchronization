@@ -3,7 +3,7 @@ package locker
 import (
 	"sync"
 
-	"golang.org/x/net/context"
+	"context"
 )
 
 type memoryLocker struct {

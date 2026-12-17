@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/Roshick/go-autumn-synchronisation/pkg/cache"
-	"github.com/Roshick/go-autumn-synchronisation/pkg/locker"
+	"context"
+	"github.com/Roshick/go-autumn-synchronisation/cache"
+	"github.com/Roshick/go-autumn-synchronisation/locker"
 	aulogging "github.com/StephanHCB/go-autumn-logging"
-	"golang.org/x/net/context"
 )
 
 type CachedRepository[BaseEntity any, ProcessedEntity any, ChangeContext any] struct {
@@ -32,10 +32,10 @@ func NewCachedRepository[BaseEntity any, ProcessedEntity any, ChangeContext any]
 	locker locker.Locker,
 	hooks Hooks[ProcessedEntity],
 ) *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext] {
-	if reflect.ValueOf(locker).IsNil() {
+	if isNil(locker) {
 		locker = nil
 	}
-	if reflect.ValueOf(hooks).IsNil() {
+	if isNil(hooks) {
 		hooks = nil
 	}
 
@@ -47,6 +47,18 @@ func NewCachedRepository[BaseEntity any, ProcessedEntity any, ChangeContext any]
 		locker:     locker,
 		hooks:      hooks,
 	}
+}
+
+// isNil reports whether v is nil, including a typed nil pointer wrapped in an interface.
+func isNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Ptr, reflect.Map, reflect.Slice, reflect.Func, reflect.Interface, reflect.Chan:
+		return rv.IsNil()
+	}
+	return false
 }
 
 func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) ReconcileAll(

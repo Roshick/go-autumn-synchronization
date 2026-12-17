@@ -1,7 +1,7 @@
 package locker
 
 import (
-	"golang.org/x/net/context"
+	"context"
 )
 
 type Locker interface {

@@ -1,9 +1,9 @@
 package locker
 
 import (
+	"context"
 	"github.com/redis/rueidis"
 	"github.com/redis/rueidis/rueidislock"
-	"golang.org/x/net/context"
 )
 
 type redisLocker struct {

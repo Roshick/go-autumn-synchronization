@@ -3,7 +3,7 @@ package cache
 import (
 	"time"
 
-	"golang.org/x/net/context"
+	"context"
 )
 
 type Cache[Entity any] interface {
