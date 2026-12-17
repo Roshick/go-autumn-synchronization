@@ -143,6 +143,10 @@ runner := periodictask.NewSingleTaskRunner(
 
 v1.0.0 is a breaking release. Changes from 0.x:
 
+- **Module path**: renamed to `github.com/Roshick/go-autumn-synchronization`
+  (with a `z`), matching the repository name. The old
+  `github.com/Roshick/go-autumn-synchronisation` path (with an `s`) only
+  worked via a GitHub redirect and is no longer the module path.
 - **Package layout**: all packages moved out of `pkg/`. Import
   `github.com/Roshick/go-autumn-synchronization/cache` instead of
   `.../pkg/cache` (same for `cachedrepository`, `locker` and `periodictask`).
