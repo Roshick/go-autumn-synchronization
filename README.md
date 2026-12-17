@@ -1,6 +1,6 @@
 # go-autumn-synchronization
 
-A collection of building blocks for synchronising state between services: a generic
+A collection of building blocks for synchronizing state between services: a generic
 cache abstraction with in-memory and Redis implementations, a cached repository that
 keeps a cache consistent with its backing repository, distributed locking, and a
 single-instance periodic task runner.
