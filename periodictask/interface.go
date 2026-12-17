@@ -3,8 +3,8 @@ package periodictask
 import (
 	"time"
 
-	"github.com/Roshick/go-autumn-synchronisation/pkg/locker"
-	"golang.org/x/net/context"
+	"context"
+	"github.com/Roshick/go-autumn-synchronization/locker"
 )
 
 var StackTraceLogField = "stack-trace"

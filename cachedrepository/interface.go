@@ -1,7 +1,7 @@
 package cachedrepository
 
 import (
-	"golang.org/x/net/context"
+	"context"
 )
 
 type Repository[Entity any, ChangeContext any] interface {

@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"context"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/net/context"
 )
 
 type demoEntity struct {

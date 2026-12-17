@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"context"
 	aulogging "github.com/StephanHCB/go-autumn-logging"
-	"golang.org/x/net/context"
 )
 
 type PeriodicSingleTaskRunner struct {
