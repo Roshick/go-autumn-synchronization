@@ -181,7 +181,7 @@ func TestRunnerTerminatesOnContextCancel(t *testing.T) {
 	// the runner should be running, so Done must not be closed yet
 	select {
 	case <-runner.Done():
-		t.Fatal("runner terminated before the context was cancelled")
+		t.Fatal("runner terminated before the context was canceled")
 	default:
 	}
 

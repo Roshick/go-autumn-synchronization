@@ -31,11 +31,11 @@ func TestMemoryLockerObtainAndRelease(t *testing.T) {
 	cancel3()
 }
 
-func TestMemoryLockerCancelledContextReturns(t *testing.T) {
+func TestMemoryLockerCanceledContextReturns(t *testing.T) {
 	ctx := context.TODO()
 	cut := NewMemoryLocker()
 
-	// a caller with a cancelled context returns immediately, even though
+	// a caller with a canceled context returns immediately, even though
 	// no one holds the key yet
 	shortCtx, shortCancel := context.WithCancel(ctx)
 	shortCancel()
@@ -49,7 +49,7 @@ func TestMemoryLockerCancelledContextReturns(t *testing.T) {
 	require.Nil(t, err)
 	require.NotNil(t, occupyCtx)
 
-	// a second attempt on the busy key with a cancelled context must return
+	// a second attempt on the busy key with a canceled context must return
 	// promptly instead of blocking forever
 	gotCtx2, gotCancel2, err := cut.ObtainLock(shortCtx, "key-busy")
 	require.Nil(t, err)

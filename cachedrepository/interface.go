@@ -93,12 +93,12 @@ type Processor[BaseEntity any, ProcessedEntity any] interface {
 	) (BaseEntity, error)
 }
 
-// ToDo: Use later for custom hash
+// TODO: Use later for custom hash
 type CustomHash interface {
 	Hash() (string, error)
 }
 
-// ToDo: Use later for custom compare
+// TODO: Use later for custom compare
 type CustomCompare interface {
 	IsEqual(other any) (bool, error)
 }
