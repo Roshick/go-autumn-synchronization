@@ -8,6 +8,7 @@ require (
 	github.com/StephanHCB/go-autumn-logging v0.4.0
 	github.com/redis/rueidis v1.0.81
 	github.com/stretchr/testify v1.12.1
+	golang.org/x/sync v0.25.0
 )
 
 require (
