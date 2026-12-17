@@ -185,7 +185,7 @@ func TestDeleteRemovesFromRepositoryAndCache(t *testing.T) {
 	require.Equal(t, []string{"name1"}, hooks.cacheRem)
 }
 
-func TestReconcileAllSynchronisesBothDirections(t *testing.T) {
+func TestReconcileAllSynchronizesBothDirections(t *testing.T) {
 	ctx := context.TODO()
 	repo := newFakeRepository()
 	repo.data["in-repo"] = demoEntity{Value1: "a", Value2: 1}

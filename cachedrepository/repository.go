@@ -109,7 +109,7 @@ func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) Reconcile
 		return c.performCacheAction(cCtx, name, &processedEntity, CacheActionCauseReconciliation)
 	}
 
-	return c.synchronised(ctx, callback, name)
+	return c.synchronized(ctx, callback, name)
 }
 
 func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) Create(
@@ -143,7 +143,7 @@ func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) Create(
 		return c.performCacheAction(cCtx, name, &processedEntity, CacheActionCauseRepositoryAction)
 	}
 
-	return c.synchronised(ctx, callback, name)
+	return c.synchronized(ctx, callback, name)
 }
 
 func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) ReadAll(
@@ -249,7 +249,7 @@ func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) Update(
 		return c.performCacheAction(cCtx, name, &processedEntity, CacheActionCauseRepositoryAction)
 	}
 
-	if err := c.synchronised(ctx, callback, name); err != nil {
+	if err := c.synchronized(ctx, callback, name); err != nil {
 		if errors.As(err, new(ErrHashMismatch)) {
 			if innerErr := c.Reconcile(ctx, name); innerErr != nil {
 				aulogging.Logger.Ctx(ctx).Warn().WithErr(innerErr).
@@ -279,7 +279,7 @@ func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) Delete(
 		return c.performCacheAction(cCtx, name, nil, CacheActionCauseRepositoryAction)
 	}
 
-	return c.synchronised(ctx, callback, name)
+	return c.synchronized(ctx, callback, name)
 }
 
 func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) performCacheAction(
@@ -336,7 +336,7 @@ func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) performCa
 	return nil
 }
 
-func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) synchronised(
+func (c *CachedRepository[BaseEntity, ProcessedEntity, ChangeContext]) synchronized(
 	ctx context.Context,
 	callback func(context.Context) error,
 	key string,
