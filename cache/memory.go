@@ -5,15 +5,42 @@ import (
 	"encoding/json"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	aulogging "github.com/StephanHCB/go-autumn-logging"
 	"golang.org/x/sync/singleflight"
 )
 
+// minSweepWrites is the minimum number of writes between two sweeps that
+// remove expired entries which are never looked up again.
+const minSweepWrites = 64
+
+// memoryCache stores JSON copies of values. Entries written with a positive
+// retention expire lazily: expired entries are never returned and are removed
+// when they are accessed or by a sweep that runs on writes. No background
+// goroutine is started.
 type memoryCache[Entity any] struct {
 	store sync.Map
 	group singleflight.Group
+
+	// hasExpiring enables sweeps once any entry was written with retention.
+	hasExpiring atomic.Bool
+	// writesSinceSweep and sweepThreshold amortize sweeps: a sweep runs once
+	// the number of writes reaches the number of entries left by the last one.
+	writesSinceSweep atomic.Int64
+	sweepThreshold   atomic.Int64
+	sweeping         atomic.Bool
+}
+
+type memoryEntry struct {
+	value string
+	// expiresAt is zero for entries without retention.
+	expiresAt time.Time
+}
+
+func (e *memoryEntry) expired(now time.Time) bool {
+	return !e.expiresAt.IsZero() && !now.Before(e.expiresAt)
 }
 
 func NewMemoryCache[Entity any]() Cache[Entity] {
@@ -35,13 +62,13 @@ func (c *memoryCache[Entity]) Entries(
 	aulogging.Logger.Ctx(ctx).Debug().Printf("fetching all entries from cache")
 	entries := make(map[string]Entity)
 	var firstError error
-	c.store.Range(func(key, value any) bool {
-		vPtr, err := unmarshal[Entity](value.(string))
+	c.rangeLive(func(key string, entry *memoryEntry) bool {
+		vPtr, err := unmarshal[Entity](entry.value)
 		if err != nil {
 			firstError = err
 			return false
 		}
-		entries[key.(string)] = *vPtr
+		entries[key] = *vPtr
 		return true
 	})
 	return entries, firstError
@@ -52,8 +79,8 @@ func (c *memoryCache[Entity]) Keys(
 ) ([]string, error) {
 	aulogging.Logger.Ctx(ctx).Debug().Printf("fetching all keys from cache")
 	keys := make([]string, 0)
-	c.store.Range(func(key, value any) bool {
-		keys = append(keys, key.(string))
+	c.rangeLive(func(key string, _ *memoryEntry) bool {
+		keys = append(keys, key)
 		return true
 	})
 	return keys, nil
@@ -65,8 +92,8 @@ func (c *memoryCache[Entity]) Values(
 	aulogging.Logger.Ctx(ctx).Debug().Printf("fetching all values from cache")
 	values := make([]Entity, 0)
 	var firstError error
-	c.store.Range(func(key, value any) bool {
-		vPtr, err := unmarshal[Entity](value.(string))
+	c.rangeLive(func(_ string, entry *memoryEntry) bool {
+		vPtr, err := unmarshal[Entity](entry.value)
 		if err != nil {
 			firstError = err
 			return false
@@ -81,14 +108,20 @@ func (c *memoryCache[Entity]) Set(
 	ctx context.Context,
 	key string,
 	value Entity,
-	_ time.Duration,
+	retention time.Duration,
 ) error {
 	aulogging.Logger.Ctx(ctx).Debug().Printf("setting value of '%s' in cache", key)
 	jsonBytes, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	c.store.Store(key, string(jsonBytes))
+	entry := &memoryEntry{value: string(jsonBytes)}
+	if retention > 0 {
+		entry.expiresAt = time.Now().Add(retention)
+		c.hasExpiring.Store(true)
+	}
+	c.store.Store(key, entry)
+	c.maybeSweep()
 	return nil
 }
 
@@ -97,11 +130,11 @@ func (c *memoryCache[Entity]) Get(
 	key string,
 ) (*Entity, error) {
 	aulogging.Logger.Ctx(ctx).Debug().Printf("fetching value of '%s' from cache", key)
-	jsonString, ok := c.store.Load(key)
+	entry, ok := c.load(key, time.Now())
 	if !ok {
 		return nil, nil
 	}
-	return unmarshal[Entity](jsonString.(string))
+	return unmarshal[Entity](entry.value)
 }
 
 func (c *memoryCache[Entity]) Remove(
@@ -117,11 +150,69 @@ func (c *memoryCache[Entity]) RemainingRetention(
 	_ context.Context,
 	key string,
 ) (time.Duration, error) {
-	_, ok := c.store.Load(key)
+	now := time.Now()
+	entry, ok := c.load(key, now)
 	if !ok {
 		return 0, nil
 	}
-	return math.MaxInt64, nil
+	if entry.expiresAt.IsZero() {
+		return math.MaxInt64, nil
+	}
+	return entry.expiresAt.Sub(now), nil
+}
+
+// load returns the live entry for key and removes it if it has expired.
+func (c *memoryCache[Entity]) load(key string, now time.Time) (*memoryEntry, bool) {
+	value, ok := c.store.Load(key)
+	if !ok {
+		return nil, false
+	}
+	entry := value.(*memoryEntry)
+	if entry.expired(now) {
+		// Only delete this exact entry; a concurrent Set may have replaced it.
+		c.store.CompareAndDelete(key, entry)
+		return nil, false
+	}
+	return entry, true
+}
+
+// rangeLive calls fn for every live entry and removes expired entries.
+func (c *memoryCache[Entity]) rangeLive(fn func(key string, entry *memoryEntry) bool) {
+	now := time.Now()
+	c.store.Range(func(key, value any) bool {
+		entry := value.(*memoryEntry)
+		if entry.expired(now) {
+			c.store.CompareAndDelete(key, entry)
+			return true
+		}
+		return fn(key.(string), entry)
+	})
+}
+
+// maybeSweep removes expired entries that are not looked up again. Sweeps run
+// on the writing goroutine and their cost is amortized over the writes since
+// the previous sweep, so expired entries can at most double the live entries
+// (plus minSweepWrites) between sweeps.
+func (c *memoryCache[Entity]) maybeSweep() {
+	if !c.hasExpiring.Load() {
+		return
+	}
+	writes := c.writesSinceSweep.Add(1)
+	if writes < max(minSweepWrites, c.sweepThreshold.Load()) {
+		return
+	}
+	if !c.sweeping.CompareAndSwap(false, true) {
+		return
+	}
+	defer c.sweeping.Store(false)
+
+	c.writesSinceSweep.Store(0)
+	var remaining int64
+	c.rangeLive(func(string, *memoryEntry) bool {
+		remaining++
+		return true
+	})
+	c.sweepThreshold.Store(remaining)
 }
 
 func unmarshal[Entity any](jsonString string) (*Entity, error) {
