@@ -10,7 +10,7 @@ type Cache[Entity any] interface {
 	// context of the caller that starts the shared load is passed to the loader;
 	// other callers may stop waiting when their own contexts are canceled. If
 	// the load owner's context is canceled, the shared load is canceled for all
-	// callers waiting on it.
+	// callers waiting on it. Loader panics are recovered and returned as errors.
 	GetOrSet(
 		ctx context.Context,
 		key string,

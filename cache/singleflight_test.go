@@ -225,6 +225,113 @@ func TestGetOrSetWaiterCanCancelWithoutCancelingLoadOwner(t *testing.T) {
 	require.ErrorIs(t, owner.err, context.Canceled)
 }
 
+func TestGetOrSetRecoversLoaderPanicAndDoesNotCache(t *testing.T) {
+	cut := NewMemoryCache[demoEntity]()
+	loaderStarted := make(chan struct{})
+	releaseLoader := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { close(releaseLoader) })
+	}
+	defer release()
+
+	var loaderCalls atomic.Int64
+	loader := func(context.Context) (demoEntity, error) {
+		if loaderCalls.Add(1) == 1 {
+			close(loaderStarted)
+			<-releaseLoader
+			panic("loader failed unexpectedly")
+		}
+		return demoEntity{Value1: "loaded after panic"}, nil
+	}
+
+	ownerResult := make(chan getResult, 1)
+	go func() {
+		value, err := cut.GetOrSet(context.Background(), "key", loader, time.Minute)
+		ownerResult <- getResult{value: value, err: err}
+	}()
+	<-loaderStarted
+
+	waiterCtx := &doneNotifyingContext{
+		Context:    context.Background(),
+		doneCalled: make(chan struct{}),
+	}
+	waiterResult := make(chan getResult, 1)
+	go func() {
+		value, err := cut.GetOrSet(waiterCtx, "key", loader, time.Minute)
+		waiterResult <- getResult{value: value, err: err}
+	}()
+	select {
+	case <-waiterCtx.doneCalled:
+	case <-time.After(time.Second):
+		release()
+		<-ownerResult
+		<-waiterResult
+		t.Fatal("waiter did not join the shared load")
+	}
+
+	release()
+	owner := <-ownerResult
+	waiter := <-waiterResult
+	require.ErrorContains(t, owner.err, "cache GetOrSet load panicked: loader failed unexpectedly")
+	require.ErrorContains(t, waiter.err, "cache GetOrSet load panicked: loader failed unexpectedly")
+	require.Nil(t, owner.value)
+	require.Nil(t, waiter.value)
+
+	value, err := cut.GetOrSet(context.Background(), "key", loader, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, "loaded after panic", value.Value1)
+	require.EqualValues(t, 2, loaderCalls.Load(), "a panic must not be cached")
+}
+
+func TestGetOrSetLoadOwnerCancellationReachesActiveWaiter(t *testing.T) {
+	cut := NewMemoryCache[demoEntity]()
+	ownerCtx, cancelOwner := context.WithCancel(context.Background())
+	defer cancelOwner()
+	loaderStarted := make(chan struct{})
+	var loaderCalls atomic.Int64
+	loader := func(ctx context.Context) (demoEntity, error) {
+		loaderCalls.Add(1)
+		close(loaderStarted)
+		<-ctx.Done()
+		return demoEntity{}, ctx.Err()
+	}
+
+	ownerResult := make(chan getResult, 1)
+	go func() {
+		value, err := cut.GetOrSet(ownerCtx, "key", loader, time.Minute)
+		ownerResult <- getResult{value: value, err: err}
+	}()
+	<-loaderStarted
+
+	waiterCtx := &doneNotifyingContext{
+		Context:    context.Background(),
+		doneCalled: make(chan struct{}),
+	}
+	waiterResult := make(chan getResult, 1)
+	go func() {
+		value, err := cut.GetOrSet(waiterCtx, "key", loader, time.Minute)
+		waiterResult <- getResult{value: value, err: err}
+	}()
+	select {
+	case <-waiterCtx.doneCalled:
+	case <-time.After(time.Second):
+		cancelOwner()
+		<-ownerResult
+		<-waiterResult
+		t.Fatal("waiter did not join the shared load")
+	}
+
+	cancelOwner()
+	owner := <-ownerResult
+	waiter := <-waiterResult
+	require.ErrorIs(t, owner.err, context.Canceled)
+	require.ErrorIs(t, waiter.err, context.Canceled)
+	require.Nil(t, owner.value)
+	require.Nil(t, waiter.value)
+	require.EqualValues(t, 1, loaderCalls.Load(), "the active waiter must share the owner's load")
+}
+
 type getResult struct {
 	value *demoEntity
 	err   error
@@ -237,6 +344,17 @@ type barrierCache struct {
 	readCount          atomic.Int64
 	initialReads       chan struct{}
 	releaseInitialRead chan struct{}
+}
+
+type doneNotifyingContext struct {
+	context.Context
+	doneCalled chan struct{}
+	doneOnce   sync.Once
+}
+
+func (c *doneNotifyingContext) Done() <-chan struct{} {
+	c.doneOnce.Do(func() { close(c.doneCalled) })
+	return c.Context.Done()
 }
 
 func (c *barrierCache) Get(ctx context.Context, key string) (*demoEntity, error) {

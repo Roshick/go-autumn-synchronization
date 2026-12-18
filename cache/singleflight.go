@@ -27,7 +27,14 @@ func getOrSet[Entity any](
 		return cached, nil
 	}
 
-	resultCh := group.DoChan(key, func() (any, error) {
+	resultCh := group.DoChan(key, func() (value any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				value = nil
+				err = fmt.Errorf("cache GetOrSet load panicked: %v", recovered)
+			}
+		}()
+
 		if cached, err := cache.Get(ctx, key); err != nil {
 			return nil, err
 		} else if cached != nil {

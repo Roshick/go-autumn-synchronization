@@ -63,11 +63,12 @@ entity, err := c.GetOrSet(ctx, "key1",
 )
 ```
 
-Loader errors are returned and are not cached. A caller waiting on another
-call's load may return when its own context is canceled. The context belonging
-to the caller that starts the shared load is passed to the loader; canceling it
-cancels that load for all waiters. Deduplication is local to one cache instance,
-not shared across processes, even when using Redis.
+Loader errors and recovered loader panics are returned and are not cached. A
+caller waiting on another call's load may return when its own context is
+canceled. The context belonging to the caller that starts the shared load is
+passed to the loader; canceling it cancels that load for all waiters.
+Deduplication is local to one cache instance, not shared across processes, even
+when using Redis.
 
 ### Locker
 
