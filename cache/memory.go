@@ -8,14 +8,25 @@ import (
 	"time"
 
 	aulogging "github.com/StephanHCB/go-autumn-logging"
+	"golang.org/x/sync/singleflight"
 )
 
 type memoryCache[Entity any] struct {
 	store sync.Map
+	group singleflight.Group
 }
 
 func NewMemoryCache[Entity any]() Cache[Entity] {
 	return &memoryCache[Entity]{store: sync.Map{}}
+}
+
+func (c *memoryCache[Entity]) GetOrSet(
+	ctx context.Context,
+	key string,
+	loader func(context.Context) (Entity, error),
+	retention time.Duration,
+) (*Entity, error) {
+	return getOrSet(ctx, c, &c.group, key, loader, retention)
 }
 
 func (c *memoryCache[Entity]) Entries(

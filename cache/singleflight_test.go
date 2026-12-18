@@ -9,14 +9,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/singleflight"
 )
 
-func TestSingleflightCacheGetOrSetDeduplicates(t *testing.T) {
+func TestMemoryCacheGetOrSetDeduplicates(t *testing.T) {
 	ctx := context.TODO()
 	var calls atomic.Int64
 	var loadBarrier sync.WaitGroup
 	loadBarrier.Add(1)
-	cut := NewSingleflightCache(NewMemoryCache[demoEntity]())
+	cut := NewMemoryCache[demoEntity]()
 
 	loader := func(context.Context) (demoEntity, error) {
 		calls.Add(1)
@@ -52,10 +53,10 @@ func TestSingleflightCacheGetOrSetDeduplicates(t *testing.T) {
 	require.EqualValues(t, demoEntity{Value1: "loaded-value"}, *cached)
 }
 
-func TestSingleflightCacheGetOrSetServesFromCache(t *testing.T) {
+func TestMemoryCacheGetOrSetServesFromCache(t *testing.T) {
 	ctx := context.TODO()
 	var calls int
-	cut := NewSingleflightCache(NewMemoryCache[demoEntity]())
+	cut := NewMemoryCache[demoEntity]()
 
 	loader := func(context.Context) (demoEntity, error) {
 		calls++
@@ -71,29 +72,48 @@ func TestSingleflightCacheGetOrSetServesFromCache(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
-func TestSingleflightCacheGetOrSetLoadsDifferentKeysIndependently(t *testing.T) {
-	ctx := context.TODO()
-	var calls int
-	cut := NewSingleflightCache(NewMemoryCache[demoEntity]())
+func TestMemoryCacheGetOrSetLoadsDifferentKeysIndependently(t *testing.T) {
+	ctx := context.Background()
+	cut := NewMemoryCache[demoEntity]()
+	firstLoadStarted := make(chan struct{})
+	releaseFirstLoad := make(chan struct{})
+	firstResult := make(chan error, 1)
 
-	loader := func(_ context.Context) (demoEntity, error) {
-		calls++
-		return demoEntity{Value1: "loaded-value"}, nil
-	}
+	go func() {
+		_, err := cut.GetOrSet(ctx, "key1", func(context.Context) (demoEntity, error) {
+			close(firstLoadStarted)
+			<-releaseFirstLoad
+			return demoEntity{Value1: "first"}, nil
+		}, time.Minute)
+		firstResult <- err
+	}()
+	<-firstLoadStarted
 
-	for _, key := range []string{"key1", "key2"} {
-		value, err := cut.GetOrSet(ctx, key, loader, time.Minute)
-		require.Nil(t, err)
-		require.NotNil(t, value)
+	secondResult := make(chan error, 1)
+	go func() {
+		_, err := cut.GetOrSet(ctx, "key2", func(context.Context) (demoEntity, error) {
+			return demoEntity{Value1: "loaded-value"}, nil
+		}, time.Minute)
+		secondResult <- err
+	}()
+
+	select {
+	case err := <-secondResult:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		close(releaseFirstLoad)
+		<-firstResult
+		t.Fatal("loading a different key waited for the first key")
 	}
-	require.Equal(t, 2, calls)
+	close(releaseFirstLoad)
+	require.NoError(t, <-firstResult)
 }
 
-func TestSingleflightCacheGetOrSetPropagatesAndDoesNotCacheErrors(t *testing.T) {
+func TestMemoryCacheGetOrSetPropagatesAndDoesNotCacheErrors(t *testing.T) {
 	ctx := context.TODO()
 	assertFailure := errors.New("loader failed")
 	var calls int
-	cut := NewSingleflightCache(NewMemoryCache[demoEntity]())
+	cut := NewMemoryCache[demoEntity]()
 
 	loader := func(context.Context) (demoEntity, error) {
 		calls++
@@ -108,39 +128,131 @@ func TestSingleflightCacheGetOrSetPropagatesAndDoesNotCacheErrors(t *testing.T) 
 	require.Equal(t, 2, calls, "loader errors must not be cached")
 }
 
-func TestSingleflightCacheDelegatesCacheMethods(t *testing.T) {
-	ctx := context.TODO()
-	inner := NewMemoryCache[demoEntity]()
-	cut := NewSingleflightCache(inner)
+func TestMemoryCacheGetOrSetSupportsNilValues(t *testing.T) {
+	cut := NewMemoryCache[any]()
 
-	err := cut.Set(ctx, "key1", demoEntity{Value1: "value"}, time.Minute)
-	require.Nil(t, err)
+	value, err := cut.GetOrSet(context.Background(), "nil", func(context.Context) (any, error) {
+		return nil, nil
+	}, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, value)
+	require.Nil(t, *value)
 
-	got, err := inner.Get(ctx, "key1")
-	require.Nil(t, err)
-	require.NotNil(t, got)
-	require.EqualValues(t, demoEntity{Value1: "value"}, *got)
+	called := false
+	value, err = cut.GetOrSet(context.Background(), "nil", func(context.Context) (any, error) {
+		called = true
+		return "unexpected", nil
+	}, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, value)
+	require.Nil(t, *value)
+	require.False(t, called, "a cached nil value must count as a cache hit")
+}
 
-	keys, err := cut.Keys(ctx)
-	require.Nil(t, err)
-	require.Equal(t, []string{"key1"}, keys)
+func TestGetOrSetRechecksCacheAfterInitialMiss(t *testing.T) {
+	const callers = 2
+	base := NewMemoryCache[demoEntity]()
+	cut := &barrierCache{
+		Cache:              base,
+		initialReadCount:   callers,
+		initialReads:       make(chan struct{}, callers),
+		releaseInitialRead: make(chan struct{}),
+	}
+	results := make(chan getResult, callers)
+	var loaderCalls atomic.Int64
+	for range callers {
+		go func() {
+			value, err := cut.GetOrSet(context.Background(), "key", func(context.Context) (demoEntity, error) {
+				loaderCalls.Add(1)
+				return demoEntity{Value1: "loaded"}, nil
+			}, time.Minute)
+			results <- getResult{value: value, err: err}
+		}()
+	}
 
-	values, err := cut.Values(ctx)
-	require.Nil(t, err)
-	require.Len(t, values, 1)
+	for range callers {
+		<-cut.initialReads
+	}
+	require.NoError(t, base.Set(context.Background(), "key", demoEntity{Value1: "already populated"}, time.Minute))
+	close(cut.releaseInitialRead)
 
-	entries, err := cut.Entries(ctx)
-	require.Nil(t, err)
-	require.Len(t, entries, 1)
+	for range callers {
+		result := <-results
+		require.NoError(t, result.err)
+		require.NotNil(t, result.value)
+		require.Equal(t, "already populated", result.value.Value1)
+	}
+	require.Zero(t, loaderCalls.Load(), "stale misses must recheck the cache before loading")
+}
 
-	retention, err := cut.RemainingRetention(ctx, "key1")
-	require.Nil(t, err)
-	require.NotZero(t, retention)
+func TestGetOrSetWaiterCanCancelWithoutCancelingLoadOwner(t *testing.T) {
+	cut := NewMemoryCache[demoEntity]()
+	ownerCtx, cancelOwner := context.WithCancel(context.Background())
+	defer cancelOwner()
+	loaderStarted := make(chan struct{})
+	ownerResult := make(chan getResult, 1)
+	loader := func(ctx context.Context) (demoEntity, error) {
+		close(loaderStarted)
+		<-ctx.Done()
+		return demoEntity{}, ctx.Err()
+	}
+	go func() {
+		value, err := cut.GetOrSet(ownerCtx, "key", loader, time.Minute)
+		ownerResult <- getResult{value: value, err: err}
+	}()
+	<-loaderStarted
 
-	err = cut.Remove(ctx, "key1")
-	require.Nil(t, err)
+	waiterCtx, cancelWaiter := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelWaiter()
+	waiterResult := make(chan getResult, 1)
+	go func() {
+		value, err := cut.GetOrSet(waiterCtx, "key", loader, time.Minute)
+		waiterResult <- getResult{value: value, err: err}
+	}()
 
-	got, err = cut.Get(ctx, "key1")
-	require.Nil(t, err)
-	require.Nil(t, got)
+	select {
+	case result := <-waiterResult:
+		require.ErrorIs(t, result.err, context.DeadlineExceeded)
+	case <-time.After(time.Second):
+		cancelOwner()
+		<-ownerResult
+		<-waiterResult
+		t.Fatal("canceled waiter remained blocked on the shared load")
+	}
+
+	cancelOwner()
+	owner := <-ownerResult
+	require.ErrorIs(t, owner.err, context.Canceled)
+}
+
+type getResult struct {
+	value *demoEntity
+	err   error
+}
+
+type barrierCache struct {
+	Cache[demoEntity]
+	group              singleflight.Group
+	initialReadCount   int64
+	readCount          atomic.Int64
+	initialReads       chan struct{}
+	releaseInitialRead chan struct{}
+}
+
+func (c *barrierCache) Get(ctx context.Context, key string) (*demoEntity, error) {
+	if c.readCount.Add(1) <= c.initialReadCount {
+		c.initialReads <- struct{}{}
+		<-c.releaseInitialRead
+		return nil, nil
+	}
+	return c.Cache.Get(ctx, key)
+}
+
+func (c *barrierCache) GetOrSet(
+	ctx context.Context,
+	key string,
+	loader func(context.Context) (demoEntity, error),
+	retention time.Duration,
+) (*demoEntity, error) {
+	return getOrSet(ctx, c, &c.group, key, loader, retention)
 }

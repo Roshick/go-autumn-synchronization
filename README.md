@@ -1,9 +1,8 @@
 # go-autumn-synchronization
 
 A collection of building blocks for synchronizing state between services: a generic
-cache abstraction with in-memory and Redis implementations, a cached repository that
-keeps a cache consistent with its backing repository, distributed locking, and a
-single-instance periodic task runner.
+cache abstraction with in-memory and Redis implementations, distributed locking,
+and a single-instance periodic task runner.
 
 [![Go Version](https://img.shields.io/badge/go-1.26%2B-blue.svg)](https://golang.org/dl/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -11,19 +10,16 @@ single-instance periodic task runner.
 
 ## Features
 
-- 🗄️ **Generic Cache** - a small `Cache[Entity]` interface with in-memory and Redis backends, plus a singleflight wrapper with `GetOrSet` for stampede protection
-- 🔄 **Cached Repository** - a write-through repository that reconciles cache misses, hash mismatches and out-of-band changes with the underlying repository
+- 🗄️ **Generic Cache** - a `Cache[Entity]` interface with in-memory and Redis backends; `GetOrSet` coalesces concurrent loads for each key
 - 🔒 **Distributed Locker** - a `Locker` interface with best-effort in-memory and Redis-backed (majority quorum) implementations
 - ⏰ **Periodic Single Task** - a task runner that executes a task at a fixed interval across a cluster, coordinated through the same `Coordinator`/`Locker` abstraction
-- 🪝 **Hooks** - observe every create/update/delete and every cache action through a `Hooks` interface
-- 🧬 **Generics throughout** - no type assertions, no `interface{}` payloads on the happy paths
+- 🧬 **Generics throughout** - strongly typed cache and locker APIs
 
 ## Table of Contents
 
 - [Installation](#installation)
 - [Usage](#usage)
   - [Cache](#cache)
-  - [Cached Repository](#cached-repository)
   - [Locker](#locker)
   - [Periodic Task](#periodic-task)
 - [Migrating from 0.x](#migrating-from-0x)
@@ -40,8 +36,8 @@ go get github.com/Roshick/go-autumn-synchronization
 
 ### Cache
 
-The `cache` package defines a generic key/value cache with entries, bulk reads,
-retention-aware writes and removal:
+The `cache` package defines a generic key/value cache with `GetOrSet`, entries,
+bulk reads, retention-aware writes and removal:
 
 ```go
 import "github.com/Roshick/go-autumn-synchronization/cache"
@@ -53,63 +49,30 @@ c := cache.NewMemoryCache[MyEntity]()
 c, err := cache.NewRedisCache[MyEntity](redisURL, redisPassword, "my-cache")
 ```
 
-A `SingleflightCache` wraps any `Cache` and adds a `GetOrSet` method that
-deduplicates concurrent misses for the same key with a single loader call
-(cache-stampede protection):
+`GetOrSet` is available directly on both built-in backends. It returns a cached
+value when present; otherwise, it calls the loader, stores the result, and
+returns it. Concurrent misses for the same key in one cache instance share one
+loader call:
 
 ```go
-c := cache.NewSingleflightCache(cache.NewMemoryCache[MyEntity]())
-
 entity, err := c.GetOrSet(ctx, "key1",
 	func(ctx context.Context) (MyEntity, error) {
-		return loadFromSomewhere(ctx) // called once, even under concurrent misses
+		return loadFromSomewhere(ctx)
 	},
 	time.Hour, // retention for the stored value
 )
 ```
 
-All `Cache` methods are delegated, so a `SingleflightCache` can be used
-wherever a `Cache` is expected. Deduplication is per-process only — a shared
-backend such as Redis cannot deduplicate callers across processes.
-
-### Cached Repository
-
-`CachedRepository` wraps a `Repository` and a `Cache` so that reads are served from
-the cache, writes go through to the repository first, and inconsistencies are
-reconciled lazily:
-
-```go
-import (
-	"github.com/Roshick/go-autumn-synchronization/cache"
-	"github.com/Roshick/go-autumn-synchronization/cachedrepository"
-	"github.com/Roshick/go-autumn-synchronization/locker"
-)
-
-repoCache := cache.NewRedisCache[MyEntity](redisURL, redisPassword, "my-repo-cache")
-lock := locker.NewRedisLocker(redisURL, redisPassword)
-
-cr := cachedrepository.NewCachedRepository(
-	"my-repo",          // key prefix for cache keys and lock keys
-	myRepository,       // Repository[MyEntity, MyChangeContext]
-	repoCache,          // cache.Cache[MyEntity]
-	cachedrepository.NewNoProcessor[MyEntity](), // or a custom Processor
-	lock,               // Locker (nil disables locking)
-	myHooks,            // Hooks (nil disables hook calls)
-)
-
-entity, hash, err := cr.Read(ctx, "entity-name")
-err = cr.Update(ctx, "entity-name", newEntity, hash, &changeContext)
-err = cr.ReconcileAll(ctx) // full two-way synchronization, e.g. on startup
-```
-
-`Update` takes the hash returned by `Read`; if the entity changed in the
-repository since then it fails with `ErrHashMismatch` and reconciles the cache
-before returning the error.
+Loader errors are returned and are not cached. A caller waiting on another
+call's load may return when its own context is canceled. The context belonging
+to the caller that starts the shared load is passed to the loader; canceling it
+cancels that load for all waiters. Deduplication is local to one cache instance,
+not shared across processes, even when using Redis.
 
 ### Locker
 
-The `locker` package provides mutual exclusion for the cached repository and the
-periodic task runner:
+The `locker` package provides mutual exclusion primitives for applications and
+the periodic task runner:
 
 ```go
 import "github.com/Roshick/go-autumn-synchronization/locker"
@@ -168,10 +131,21 @@ v1.0.0 is a breaking release. Changes from 0.x:
   worked via a GitHub redirect and is no longer the module path.
 - **Package layout**: all packages moved out of `pkg/`. Import
   `github.com/Roshick/go-autumn-synchronization/cache` instead of
-  `.../pkg/cache` (same for `cachedrepository`, `locker` and `periodictask`).
+  `.../pkg/cache` (same for `locker` and `periodictask`).
 - **Context**: the deprecated `golang.org/x/net/context` import has been replaced
   with the standard library `context` everywhere. `golang.org/x/net` is no longer
   a direct dependency.
+
+## Migrating to v1.1.0
+
+v1.1.0 includes two source-incompatible cache changes:
+
+- **Cache implementations**: `Cache[Entity]` now requires `GetOrSet`. Add the
+  method to any custom cache implementations. The built-in memory and Redis
+  implementations provide it directly; replace the pre-release `SingleflightCache`
+  wrapper with direct calls to `GetOrSet`.
+- **Cached repository**: the `cachedrepository` package has been removed. Migrate
+  callers away from its repository, processor and hooks APIs before upgrading.
 
 ## Contributing
 
