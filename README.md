@@ -42,12 +42,19 @@ bulk reads, retention-aware writes and removal:
 ```go
 import "github.com/Roshick/go-autumn-synchronization/cache"
 
-// in-memory (single process, ignores retention)
+// in-memory (single process)
 c := cache.NewMemoryCache[MyEntity]()
 
 // or Redis-backed (shared between processes)
 c, err := cache.NewRedisCache[MyEntity](redisURL, redisPassword, "my-cache")
 ```
+
+Both backends honor a positive retention passed to `Set` or `GetOrSet`; a zero
+or negative retention stores the value without expiry. Writing a key again
+replaces its retention. The in-memory cache expires entries lazily, without a
+background goroutine: expired entries are never returned, are removed when
+accessed, and unread expired entries are cleaned up by occasional sweeps during
+writes.
 
 `GetOrSet` is available directly on both built-in backends. It returns a cached
 value when present; otherwise, it calls the loader, stores the result, and

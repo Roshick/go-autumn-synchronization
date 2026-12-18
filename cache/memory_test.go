@@ -1,7 +1,10 @@
 package cache
 
 import (
+	"math"
+	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"context"
@@ -126,6 +129,136 @@ func TestMemoryCacheDeepcopy(t *testing.T) {
 	require.Nil(t, err)
 	require.NotNil(t, got)
 	require.EqualValues(t, e1, *got)
+}
+
+func TestMemoryCacheExpiresEntriesWithRetention(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.TODO()
+		cut := NewMemoryCache[demoEntity]()
+
+		require.NoError(t, cut.Set(ctx, "expiring", demoEntity{Value1: "expiring"}, time.Minute))
+		require.NoError(t, cut.Set(ctx, "persistent", demoEntity{Value1: "persistent"}, 0))
+		require.NoError(t, cut.Set(ctx, "negative", demoEntity{Value1: "negative"}, -time.Second))
+
+		time.Sleep(time.Minute - time.Second)
+		got, err := cut.Get(ctx, "expiring")
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		require.Equal(t, "expiring", got.Value1)
+		remaining, err := cut.RemainingRetention(ctx, "expiring")
+		require.NoError(t, err)
+		require.Equal(t, time.Second, remaining)
+
+		time.Sleep(time.Second)
+		got, err = cut.Get(ctx, "expiring")
+		require.NoError(t, err)
+		require.Nil(t, got, "an entry expires once its retention has elapsed")
+		remaining, err = cut.RemainingRetention(ctx, "expiring")
+		require.NoError(t, err)
+		require.Zero(t, remaining)
+
+		keys, err := cut.Keys(ctx)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"persistent", "negative"}, keys)
+		entries, err := cut.Entries(ctx)
+		require.NoError(t, err)
+		require.Len(t, entries, 2)
+		require.NotContains(t, entries, "expiring")
+		values, err := cut.Values(ctx)
+		require.NoError(t, err)
+		require.Len(t, values, 2)
+
+		for _, key := range []string{"persistent", "negative"} {
+			remaining, err = cut.RemainingRetention(ctx, key)
+			require.NoError(t, err)
+			require.Equal(t, time.Duration(math.MaxInt64), remaining, "non-positive retention never expires")
+		}
+	})
+}
+
+func TestMemoryCacheSetReplacesRetention(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.TODO()
+		cut := NewMemoryCache[demoEntity]()
+
+		require.NoError(t, cut.Set(ctx, "key", demoEntity{Value1: "first"}, time.Second))
+		require.NoError(t, cut.Set(ctx, "key", demoEntity{Value1: "second"}, 0))
+		time.Sleep(time.Hour)
+		got, err := cut.Get(ctx, "key")
+		require.NoError(t, err)
+		require.NotNil(t, got, "overwriting without retention removes the expiry")
+		require.Equal(t, "second", got.Value1)
+
+		require.NoError(t, cut.Set(ctx, "key", demoEntity{Value1: "third"}, time.Second))
+		time.Sleep(time.Second)
+		got, err = cut.Get(ctx, "key")
+		require.NoError(t, err)
+		require.Nil(t, got, "overwriting with retention applies the new expiry")
+	})
+}
+
+func TestMemoryCacheGetOrSetReloadsExpiredEntries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.TODO()
+		cut := NewMemoryCache[demoEntity]()
+		loads := 0
+		loader := func(context.Context) (demoEntity, error) {
+			loads++
+			return demoEntity{Value1: "loaded"}, nil
+		}
+
+		for range 2 {
+			got, err := cut.GetOrSet(ctx, "key", loader, 30*time.Second)
+			require.NoError(t, err)
+			require.Equal(t, "loaded", got.Value1)
+		}
+		require.Equal(t, 1, loads, "a live entry is served from the cache")
+
+		time.Sleep(30 * time.Second)
+		_, err := cut.GetOrSet(ctx, "key", loader, 30*time.Second)
+		require.NoError(t, err)
+		require.Equal(t, 2, loads, "an expired entry is loaded again")
+	})
+}
+
+func TestMemoryCacheSweepsUnreadExpiredEntriesOnWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.TODO()
+		cut := NewMemoryCache[int]().(*memoryCache[int])
+		stored := func() int {
+			count := 0
+			cut.store.Range(func(any, any) bool {
+				count++
+				return true
+			})
+			return count
+		}
+
+		for i := range 1000 {
+			require.NoError(t, cut.Set(ctx, "stale-"+strconv.Itoa(i), i, time.Second))
+		}
+		time.Sleep(time.Second)
+
+		for i := range 1000 {
+			require.NoError(t, cut.Set(ctx, "fresh-"+strconv.Itoa(i), i, time.Minute))
+		}
+		require.LessOrEqual(t, stored(), 1000+minSweepWrites, "expired entries that are never read again are removed by writes")
+
+		for i := range 1000 {
+			got, err := cut.Get(ctx, "fresh-"+strconv.Itoa(i))
+			require.NoError(t, err)
+			require.NotNil(t, got, "sweeps keep live entries")
+		}
+	})
+}
+
+func TestMemoryCacheWithoutRetentionNeverSweeps(t *testing.T) {
+	ctx := context.TODO()
+	cut := NewMemoryCache[int]().(*memoryCache[int])
+	for i := range 2 * minSweepWrites {
+		require.NoError(t, cut.Set(ctx, strconv.Itoa(i), i, 0))
+	}
+	require.Zero(t, cut.writesSinceSweep.Load(), "caches without retention skip sweep bookkeeping")
 }
 
 func p[E any](v E) *E {
