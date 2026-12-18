@@ -11,11 +11,13 @@ import (
 )
 
 type fakeCoordinator struct {
-	mu      sync.Mutex
-	lastRun map[string]time.Time
-	updated []string
-	lockErr error
-	inner   locker.Locker
+	mu               sync.Mutex
+	lastRun          map[string]time.Time
+	updated          []string
+	contexts         []context.Context
+	lockReleaseCount int
+	lockErr          error
+	inner            locker.Locker
 }
 
 func newFakeCoordinator() *fakeCoordinator {
@@ -25,9 +27,10 @@ func newFakeCoordinator() *fakeCoordinator {
 	}
 }
 
-func (c *fakeCoordinator) LastRunTimestamp(_ context.Context, key string) (*time.Time, error) {
+func (c *fakeCoordinator) LastRunTimestamp(ctx context.Context, key string) (*time.Time, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.contexts = append(c.contexts, ctx)
 	t, ok := c.lastRun[key]
 	if !ok {
 		return nil, nil
@@ -35,9 +38,10 @@ func (c *fakeCoordinator) LastRunTimestamp(_ context.Context, key string) (*time
 	return &t, nil
 }
 
-func (c *fakeCoordinator) UpdateLastRunTimestamp(_ context.Context, key string) error {
+func (c *fakeCoordinator) UpdateLastRunTimestamp(ctx context.Context, key string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.contexts = append(c.contexts, ctx)
 	c.lastRun[key] = time.Now()
 	c.updated = append(c.updated, key)
 	return nil
@@ -55,11 +59,32 @@ func (c *fakeCoordinator) updates() []string {
 	return append([]string(nil), c.updated...)
 }
 
+func (c *fakeCoordinator) observedContexts() []context.Context {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]context.Context(nil), c.contexts...)
+}
+
+func (c *fakeCoordinator) releases() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lockReleaseCount
+}
+
 func (c *fakeCoordinator) ObtainLock(ctx context.Context, key string) (context.Context, context.CancelFunc, error) {
 	if c.lockErr != nil {
 		return nil, nil, c.lockErr
 	}
-	return c.inner.ObtainLock(ctx, key)
+	lockCtx, release, err := c.inner.ObtainLock(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return lockCtx, func() {
+		c.mu.Lock()
+		c.lockReleaseCount++
+		c.mu.Unlock()
+		release()
+	}, nil
 }
 
 func TestCreateDefaultConfig(t *testing.T) {
@@ -144,6 +169,87 @@ func TestPerformTaskFailureDoesNotUpdateTimestamp(t *testing.T) {
 	runner.performTask(ctx)
 
 	require.Empty(t, coordinator.updates())
+}
+
+func TestPerformTaskPassesLockContextToTaskAndCoordinator(t *testing.T) {
+	coordinator := newFakeCoordinator()
+	taskContexts := make(chan context.Context, 1)
+	runner := &PeriodicSingleTaskRunner{
+		taskKey: "task",
+		taskFunc: func(ctx context.Context) error {
+			taskContexts <- ctx
+			return nil
+		},
+		config: Config{TaskInterval: time.Hour, TaskTimeout: time.Minute, RunnerFrequency: time.Minute},
+	}
+	runner.coordinator = coordinator
+
+	runner.performTask(context.Background())
+
+	for _, ctx := range append(coordinator.observedContexts(), <-taskContexts) {
+		_, ok := ctx.Deadline()
+		require.True(t, ok, "task and timestamp operations must receive the lock-scoped timeout context")
+	}
+	require.Equal(t, 1, coordinator.releases())
+}
+
+func TestPerformTaskUsesTimeoutAndReleasesLockOnError(t *testing.T) {
+	coordinator := newFakeCoordinator()
+	taskStarted := make(chan context.Context, 1)
+	runner := &PeriodicSingleTaskRunner{
+		taskKey: "task",
+		taskFunc: func(ctx context.Context) error {
+			taskStarted <- ctx
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		config: Config{TaskInterval: time.Hour, TaskTimeout: 25 * time.Millisecond, RunnerFrequency: time.Minute},
+	}
+	runner.coordinator = coordinator
+
+	parentCtx, cancelParent := context.WithCancel(context.Background())
+	defer cancelParent()
+	performDone := make(chan struct{})
+	go func() {
+		runner.performTask(parentCtx)
+		close(performDone)
+	}()
+
+	var taskCtx context.Context
+	select {
+	case taskCtx = <-taskStarted:
+	case <-time.After(time.Second):
+		t.Fatal("periodic task did not start")
+	}
+	_, hasDeadline := taskCtx.Deadline()
+	require.True(t, hasDeadline, "task context must carry TaskTimeout")
+
+	select {
+	case <-performDone:
+	case <-time.After(time.Second):
+		cancelParent()
+		select {
+		case <-performDone:
+		case <-time.After(time.Second):
+		}
+		t.Fatal("periodic task did not stop at TaskTimeout")
+	}
+	require.ErrorIs(t, taskCtx.Err(), context.DeadlineExceeded)
+	require.Equal(t, 1, coordinator.releases(), "the acquired lock must be released after task failure")
+}
+
+func TestPerformTaskReleasesLockOnSuccess(t *testing.T) {
+	coordinator := newFakeCoordinator()
+	runner := &PeriodicSingleTaskRunner{
+		taskKey:  "task",
+		taskFunc: func(context.Context) error { return nil },
+		config:   Config{TaskInterval: time.Hour, TaskTimeout: time.Minute, RunnerFrequency: time.Minute},
+	}
+	runner.coordinator = coordinator
+
+	runner.performTask(context.Background())
+
+	require.Equal(t, 1, coordinator.releases())
 }
 
 func TestPerformTaskSkipsWhenLockCannotBeObtained(t *testing.T) {

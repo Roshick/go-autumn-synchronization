@@ -1,13 +1,16 @@
 package locker
 
 import (
-	"sync"
-
 	"context"
+	"sync"
 )
 
 type memoryLocker struct {
 	locks sync.Map
+}
+
+type memoryLock struct {
+	released chan struct{}
 }
 
 func NewMemoryLocker() Locker {
@@ -15,23 +18,34 @@ func NewMemoryLocker() Locker {
 }
 
 func (l *memoryLocker) ObtainLock(ctx context.Context, key string) (context.Context, context.CancelFunc, error) {
-	ctx, cancel := context.WithCancel(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+
 	for {
-		if _, locked := l.locks.LoadOrStore(key, true); !locked {
-			go l.lock(ctx, key, cancel)
-			break
+		lock := &memoryLock{released: make(chan struct{})}
+		current, loaded := l.locks.LoadOrStore(key, lock)
+		if !loaded {
+			if err := ctx.Err(); err != nil {
+				l.locks.Delete(key)
+				close(lock.released)
+				return nil, nil, err
+			}
+
+			lockCtx, cancel := context.WithCancel(ctx)
+			go func() {
+				<-lockCtx.Done()
+				l.locks.Delete(key)
+				close(lock.released)
+			}()
+			return lockCtx, cancel, nil
 		}
+
+		heldLock := current.(*memoryLock)
 		select {
 		case <-ctx.Done():
-			return ctx, cancel, nil
-		default:
+			return nil, nil, ctx.Err()
+		case <-heldLock.released:
 		}
 	}
-	return ctx, cancel, nil
-}
-
-func (l *memoryLocker) lock(ctx context.Context, key string, cancel context.CancelFunc) {
-	<-ctx.Done()
-	cancel()
-	l.locks.Delete(key)
 }
