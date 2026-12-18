@@ -9,11 +9,13 @@ import (
 
 	aulogging "github.com/StephanHCB/go-autumn-logging"
 	"github.com/redis/rueidis"
+	"golang.org/x/sync/singleflight"
 )
 
 type redisCache[Entity any] struct {
 	client rueidis.Client
 	key    string
+	group  singleflight.Group
 }
 
 func NewRedisCache[Entity any](
@@ -33,6 +35,15 @@ func NewRedisCache[Entity any](
 		client: client,
 		key:    key,
 	}, nil
+}
+
+func (c *redisCache[Entity]) GetOrSet(
+	ctx context.Context,
+	key string,
+	loader func(context.Context) (Entity, error),
+	retention time.Duration,
+) (*Entity, error) {
+	return getOrSet(ctx, c, &c.group, key, loader, retention)
 }
 
 func (c *redisCache[Entity]) Entries(
