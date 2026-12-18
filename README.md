@@ -11,7 +11,7 @@ single-instance periodic task runner.
 
 ## Features
 
-- 🗄️ **Generic Cache** - a small `Cache[Entity]` interface with in-memory and Redis backends
+- 🗄️ **Generic Cache** - a small `Cache[Entity]` interface with in-memory and Redis backends, plus a singleflight wrapper with `GetOrSet` for stampede protection
 - 🔄 **Cached Repository** - a write-through repository that reconciles cache misses, hash mismatches and out-of-band changes with the underlying repository
 - 🔒 **Distributed Locker** - a `Locker` interface with best-effort in-memory and Redis-backed (majority quorum) implementations
 - ⏰ **Periodic Single Task** - a task runner that executes a task at a fixed interval across a cluster, coordinated through the same `Coordinator`/`Locker` abstraction
@@ -52,6 +52,25 @@ c := cache.NewMemoryCache[MyEntity]()
 // or Redis-backed (shared between processes)
 c, err := cache.NewRedisCache[MyEntity](redisURL, redisPassword, "my-cache")
 ```
+
+A `SingleflightCache` wraps any `Cache` and adds a `GetOrSet` method that
+deduplicates concurrent misses for the same key with a single loader call
+(cache-stampede protection):
+
+```go
+c := cache.NewSingleflightCache(cache.NewMemoryCache[MyEntity]())
+
+entity, err := c.GetOrSet(ctx, "key1",
+	func(ctx context.Context) (MyEntity, error) {
+		return loadFromSomewhere(ctx) // called once, even under concurrent misses
+	},
+	time.Hour, // retention for the stored value
+)
+```
+
+All `Cache` methods are delegated, so a `SingleflightCache` can be used
+wherever a `Cache` is expected. Deduplication is per-process only — a shared
+backend such as Redis cannot deduplicate callers across processes.
 
 ### Cached Repository
 
