@@ -101,7 +101,7 @@ func (r *PeriodicSingleTaskRunner) start(ctx context.Context) {
 func (r *PeriodicSingleTaskRunner) performTask(
 	ctx context.Context,
 ) {
-	callback := func() error {
+	callback := func(ctx context.Context) error {
 		rTime, err := r.coordinator.LastRunTimestamp(ctx, r.taskKey)
 		if err != nil {
 			return err
@@ -123,13 +123,14 @@ func (r *PeriodicSingleTaskRunner) performTask(
 
 	tCtx, cancel := context.WithTimeout(ctx, r.config.TaskTimeout)
 	defer cancel()
-	lCtx, _, err := r.coordinator.ObtainLock(tCtx, r.taskKey)
+	lCtx, release, err := r.coordinator.ObtainLock(tCtx, r.taskKey)
 	if err != nil {
 		aulogging.Logger.Ctx(tCtx).Warn().WithErr(err).Printf("failed to obtain lock for periodic-task '%s'", r.taskKey)
 		return
 	}
+	defer release()
 
-	if err = callback(); err != nil {
+	if err = callback(lCtx); err != nil {
 		aulogging.Logger.Ctx(lCtx).Warn().WithErr(err).Printf("failed to perform periodic-task '%s'", r.taskKey)
 	}
 }

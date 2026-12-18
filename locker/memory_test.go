@@ -35,26 +35,21 @@ func TestMemoryLockerCanceledContextReturns(t *testing.T) {
 	ctx := context.TODO()
 	cut := NewMemoryLocker()
 
-	// a caller with a canceled context returns immediately, even though
-	// no one holds the key yet
 	shortCtx, shortCancel := context.WithCancel(ctx)
 	shortCancel()
 	gotCtx, gotCancel, err := cut.ObtainLock(shortCtx, "key-busy")
-	require.Nil(t, err)
-	require.NotNil(t, gotCtx)
-	gotCancel()
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, gotCtx)
+	require.Nil(t, gotCancel)
 
-	// now occupy the key so the spin loop is actually exercised
 	occupyCtx, occupyCancel, err := cut.ObtainLock(ctx, "key-busy")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, occupyCtx)
 
-	// a second attempt on the busy key with a canceled context must return
-	// promptly instead of blocking forever
 	gotCtx2, gotCancel2, err := cut.ObtainLock(shortCtx, "key-busy")
-	require.Nil(t, err)
-	require.NotNil(t, gotCtx2)
-	gotCancel2()
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, gotCtx2)
+	require.Nil(t, gotCancel2)
 
 	occupyCancel()
 }
@@ -64,7 +59,7 @@ func TestMemoryLockerTimeoutContextReturns(t *testing.T) {
 	cut := NewMemoryLocker()
 
 	occupyCtx, occupyCancel, err := cut.ObtainLock(ctx, "busy-key")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, occupyCtx)
 
 	// with a deadline context, the spin loop must terminate once the deadline
@@ -72,9 +67,47 @@ func TestMemoryLockerTimeoutContextReturns(t *testing.T) {
 	shortCtx, shortCancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer shortCancel()
 	gotCtx, gotCancel, err := cut.ObtainLock(shortCtx, "busy-key")
-	require.Nil(t, err)
-	require.NotNil(t, gotCtx)
-	gotCancel()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, gotCtx)
+	require.Nil(t, gotCancel)
 
 	occupyCancel()
+}
+
+func TestMemoryLockerWaiterAcquiresAfterRelease(t *testing.T) {
+	cut := NewMemoryLocker()
+	ownerCtx, releaseOwner, err := cut.ObtainLock(context.Background(), "shared-key")
+	require.NoError(t, err)
+	require.NotNil(t, ownerCtx)
+
+	waiterStarted := make(chan struct{})
+	type lockResult struct {
+		ctx     context.Context
+		release context.CancelFunc
+		err     error
+	}
+	waiterResult := make(chan lockResult, 1)
+	go func() {
+		close(waiterStarted)
+		waiterCtx, releaseWaiter, err := cut.ObtainLock(context.Background(), "shared-key")
+		waiterResult <- lockResult{ctx: waiterCtx, release: releaseWaiter, err: err}
+	}()
+	<-waiterStarted
+
+	select {
+	case result := <-waiterResult:
+		t.Fatalf("waiter should not acquire a held lock: %v", result.err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	releaseOwner()
+	select {
+	case result := <-waiterResult:
+		require.NoError(t, result.err)
+		require.NotNil(t, result.ctx)
+		require.NotNil(t, result.release)
+		result.release()
+	case <-time.After(time.Second):
+		t.Fatal("waiter did not acquire the lock after it was released")
+	}
 }

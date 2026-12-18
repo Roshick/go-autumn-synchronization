@@ -121,7 +121,11 @@ func (c *redisCache[Entity]) Set(
 
 	cmd := c.client.B().Set().Key(c.entryKey(key)).Value(string(jsonBytes))
 	if retention > 0 {
-		cmd.Ex(retention)
+		retentionMillis := retention / time.Millisecond
+		if retention%time.Millisecond != 0 {
+			retentionMillis++
+		}
+		cmd.PxMilliseconds(int64(retentionMillis))
 	}
 
 	return c.client.Do(ctx, cmd.Build()).Error()
@@ -166,7 +170,7 @@ func (c *redisCache[Entity]) RemainingRetention(
 	key string,
 ) (time.Duration, error) {
 	aulogging.Logger.Ctx(ctx).Debug().Printf("fetching remaining retention of '%s' cache '%s'", key, c.key)
-	result := c.client.Do(ctx, c.client.B().Ttl().Key(c.entryKey(key)).Build())
+	result := c.client.Do(ctx, c.client.B().Pttl().Key(c.entryKey(key)).Build())
 	if err := result.Error(); err != nil {
 		return 0, err
 	}
