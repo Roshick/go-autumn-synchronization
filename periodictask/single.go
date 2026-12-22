@@ -1,14 +1,13 @@
 package periodictask
 
 import (
-	"errors"
-	"fmt"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"context"
+
 	aulogging "github.com/StephanHCB/go-autumn-logging"
 )
 
@@ -53,28 +52,34 @@ func NewSingleTaskRunner(
 	return runner
 }
 
+const (
+	defaultTaskInterval    = 60
+	defaultTaskTimeout     = 10
+	defaultRunnerFrequency = 10
+)
+
 func CreateDefaultConfig() Config {
 	return Config{
-		TaskInterval:    60 * time.Minute,
-		TaskTimeout:     10 * time.Minute,
-		RunnerFrequency: 10 * time.Second,
+		TaskInterval:    defaultTaskInterval * time.Minute,
+		TaskTimeout:     defaultTaskTimeout * time.Minute,
+		RunnerFrequency: defaultRunnerFrequency * time.Second,
 	}
 }
 
-// Done copied from context.Context
+// Done copied from [context.Context].
 func (r *PeriodicSingleTaskRunner) Done() <-chan struct{} {
-	d := r.done.Load()
-	if d != nil {
-		return d.(chan struct{})
+	d, ok := r.done.Load().(chan struct{})
+	if ok {
+		return d
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	d = r.done.Load()
-	if d == nil {
+	d, ok = r.done.Load().(chan struct{})
+	if !ok {
 		d = make(chan struct{})
 		r.done.Store(d)
 	}
-	return d.(chan struct{})
+	return d
 }
 
 func (r *PeriodicSingleTaskRunner) start(ctx context.Context) {
@@ -84,7 +89,7 @@ func (r *PeriodicSingleTaskRunner) start(ctx context.Context) {
 			aulogging.Logger.Ctx(ctx).Error().
 				WithErr(err).
 				With(StackTraceLogField, string(debug.Stack())).
-				Printf("periodic-task runner '%s' exited due to panic: %+v", r.taskKey, errors.New(fmt.Sprintf("%v", err)))
+				Printf("periodic-task runner '%s' exited due to panic", r.taskKey)
 		}
 	}()
 	r.performTask(ctx)
@@ -106,11 +111,13 @@ func (r *PeriodicSingleTaskRunner) performTask(
 		if err != nil {
 			return err
 		}
-		if rTime != nil && time.Now().Sub(*rTime) < r.config.TaskInterval {
+		if rTime != nil && time.Since(*rTime) < r.config.TaskInterval {
 			return nil
 		}
 
-		aulogging.Logger.Ctx(ctx).Info().Printf("periodic-task '%s' last-run time threshold exceeded, executing task", r.taskKey)
+		aulogging.Logger.Ctx(ctx).
+			Info().
+			Printf("periodic-task '%s' last-run time threshold exceeded, executing task", r.taskKey)
 		if err = r.taskFunc(ctx); err != nil {
 			return err
 		}

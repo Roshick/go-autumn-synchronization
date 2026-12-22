@@ -1,3 +1,4 @@
+//nolint:testpackage // the tests exercise unexported internals of the cache package
 package cache
 
 import (
@@ -10,6 +11,7 @@ import (
 )
 
 func TestRedisCacheRetentionIntegration(t *testing.T) {
+	t.Parallel()
 	address := os.Getenv("REDIS_URL")
 	if address == "" {
 		t.Skip("set REDIS_URL to run Redis retention integration tests")

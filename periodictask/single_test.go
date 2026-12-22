@@ -1,3 +1,4 @@
+//nolint:testpackage // the tests exercise unexported internals of the periodictask package
 package periodictask
 
 import (
@@ -6,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Roshick/go-autumn-synchronization/locker"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Roshick/go-autumn-synchronization/locker"
 )
 
 type fakeCoordinator struct {
@@ -33,6 +35,7 @@ func (c *fakeCoordinator) LastRunTimestamp(ctx context.Context, key string) (*ti
 	c.contexts = append(c.contexts, ctx)
 	t, ok := c.lastRun[key]
 	if !ok {
+		//nolint:nilnil // a missing timestamp means "never run" and is not an error
 		return nil, nil
 	}
 	return &t, nil
@@ -88,6 +91,7 @@ func (c *fakeCoordinator) ObtainLock(ctx context.Context, key string) (context.C
 }
 
 func TestCreateDefaultConfig(t *testing.T) {
+	t.Parallel()
 	config := CreateDefaultConfig()
 	require.Equal(t, 60*time.Minute, config.TaskInterval)
 	require.Equal(t, 10*time.Minute, config.TaskTimeout)
@@ -95,6 +99,7 @@ func TestCreateDefaultConfig(t *testing.T) {
 }
 
 func TestPerformTaskRunsWhenNeverRunBefore(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	coordinator := newFakeCoordinator()
 	var calls int
@@ -115,6 +120,7 @@ func TestPerformTaskRunsWhenNeverRunBefore(t *testing.T) {
 }
 
 func TestPerformTaskSkipsWhenWithinInterval(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	coordinator := newFakeCoordinator()
 	coordinator.setLastRun("task", time.Now())
@@ -136,6 +142,7 @@ func TestPerformTaskSkipsWhenWithinInterval(t *testing.T) {
 }
 
 func TestPerformTaskRunsWhenIntervalElapsed(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	coordinator := newFakeCoordinator()
 	coordinator.setLastRun("task", time.Now().Add(-2*time.Hour))
@@ -157,6 +164,7 @@ func TestPerformTaskRunsWhenIntervalElapsed(t *testing.T) {
 }
 
 func TestPerformTaskFailureDoesNotUpdateTimestamp(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	coordinator := newFakeCoordinator()
 	runner := &PeriodicSingleTaskRunner{
@@ -172,6 +180,7 @@ func TestPerformTaskFailureDoesNotUpdateTimestamp(t *testing.T) {
 }
 
 func TestPerformTaskPassesLockContextToTaskAndCoordinator(t *testing.T) {
+	t.Parallel()
 	coordinator := newFakeCoordinator()
 	taskContexts := make(chan context.Context, 1)
 	runner := &PeriodicSingleTaskRunner{
@@ -194,6 +203,7 @@ func TestPerformTaskPassesLockContextToTaskAndCoordinator(t *testing.T) {
 }
 
 func TestPerformTaskUsesTimeoutAndReleasesLockOnError(t *testing.T) {
+	t.Parallel()
 	coordinator := newFakeCoordinator()
 	taskStarted := make(chan context.Context, 1)
 	runner := &PeriodicSingleTaskRunner{
@@ -239,6 +249,7 @@ func TestPerformTaskUsesTimeoutAndReleasesLockOnError(t *testing.T) {
 }
 
 func TestPerformTaskReleasesLockOnSuccess(t *testing.T) {
+	t.Parallel()
 	coordinator := newFakeCoordinator()
 	runner := &PeriodicSingleTaskRunner{
 		taskKey:  "task",
@@ -253,6 +264,7 @@ func TestPerformTaskReleasesLockOnSuccess(t *testing.T) {
 }
 
 func TestPerformTaskSkipsWhenLockCannotBeObtained(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	coordinator := newFakeCoordinator()
 	coordinator.lockErr = context.DeadlineExceeded
@@ -274,6 +286,7 @@ func TestPerformTaskSkipsWhenLockCannotBeObtained(t *testing.T) {
 }
 
 func TestRunnerTerminatesOnContextCancel(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.TODO())
 	coordinator := newFakeCoordinator()
 	runner := NewSingleTaskRunner(

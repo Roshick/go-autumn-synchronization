@@ -75,9 +75,8 @@ func (c *redisCache[Entity]) Keys(
 	if err := result.Error(); err != nil {
 		if rueidis.IsRedisNil(err) {
 			return nil, nil
-		} else if err != nil {
-			return nil, err
 		}
+		return nil, err
 	}
 
 	keysWithPrefix, err := result.AsStrSlice()
@@ -121,11 +120,11 @@ func (c *redisCache[Entity]) Set(
 
 	cmd := c.client.B().Set().Key(c.entryKey(key)).Value(string(jsonBytes))
 	if retention > 0 {
-		retentionMillis := retention / time.Millisecond
+		retentionDuration := retention / time.Millisecond
 		if retention%time.Millisecond != 0 {
-			retentionMillis++
+			retentionDuration++
 		}
-		cmd.PxMilliseconds(int64(retentionMillis))
+		cmd.PxMilliseconds(int64(retentionDuration))
 	}
 
 	return c.client.Do(ctx, cmd.Build()).Error()
@@ -139,15 +138,15 @@ func (c *redisCache[Entity]) Get(
 	result := c.client.Do(ctx, c.client.B().Get().Key(c.entryKey(key)).Build())
 	if err := result.Error(); err != nil {
 		if rueidis.IsRedisNil(err) {
+			//nolint:nilnil // a cache miss is signalled by a nil value without an error
 			return nil, nil
-		} else if err != nil {
-			return nil, err
 		}
+		return nil, err
 	}
 
-	jsonString, err := result.ToString()
-	if err != nil {
-		return nil, err
+	jsonString, toStringErr := result.ToString()
+	if toStringErr != nil {
+		return nil, toStringErr
 	}
 
 	var value Entity
