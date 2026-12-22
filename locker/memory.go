@@ -41,7 +41,10 @@ func (l *memoryLocker) ObtainLock(ctx context.Context, key string) (context.Cont
 			return lockCtx, cancel, nil
 		}
 
-		heldLock := current.(*memoryLock)
+		heldLock, ok := current.(*memoryLock)
+		if !ok {
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()

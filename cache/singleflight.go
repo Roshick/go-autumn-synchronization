@@ -27,6 +27,7 @@ func getOrSet[Entity any](
 		return cached, nil
 	}
 
+	//nolint:nonamedreturns // deferred panic recovery rewrites the returned value and error
 	resultCh := group.DoChan(key, func() (value any, err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -35,8 +36,8 @@ func getOrSet[Entity any](
 			}
 		}()
 
-		if cached, err := cache.Get(ctx, key); err != nil {
-			return nil, err
+		if cached, cacheErr := cache.Get(ctx, key); cacheErr != nil {
+			return nil, cacheErr
 		} else if cached != nil {
 			return getOrSetResult[Entity]{value: *cached}, nil
 		}
@@ -45,8 +46,8 @@ func getOrSet[Entity any](
 		if err != nil {
 			return nil, err
 		}
-		if err := cache.Set(ctx, key, loaded, retention); err != nil {
-			aulogging.Logger.Ctx(ctx).Warn().WithErr(err).Printf("failed to store value of '%s' in cache", key)
+		if setErr := cache.Set(ctx, key, loaded, retention); setErr != nil {
+			aulogging.Logger.Ctx(ctx).Warn().WithErr(setErr).Printf("failed to store value of '%s' in cache", key)
 		}
 		return getOrSetResult[Entity]{value: loaded}, nil
 	})

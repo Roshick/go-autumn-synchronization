@@ -1,3 +1,4 @@
+//nolint:testpackage // the tests exercise unexported internals of the cache package
 package cache
 
 import (
@@ -13,6 +14,7 @@ import (
 )
 
 func TestMemoryCacheGetOrSetDeduplicates(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	var calls atomic.Int64
 	var loadBarrier sync.WaitGroup
@@ -30,11 +32,9 @@ func TestMemoryCacheGetOrSetDeduplicates(t *testing.T) {
 	results := make([]*demoEntity, concurrency)
 	errs := make([]error, concurrency)
 	for i := range concurrency {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i], errs[i] = cut.GetOrSet(ctx, "key1", loader, time.Minute)
-		}()
+		})
 	}
 	time.Sleep(50 * time.Millisecond) // let all callers pile up behind the load
 	loadBarrier.Done()
@@ -42,18 +42,19 @@ func TestMemoryCacheGetOrSetDeduplicates(t *testing.T) {
 
 	require.EqualValues(t, 1, calls.Load(), "expected exactly one loader call for concurrent misses")
 	for i := range concurrency {
-		require.Nil(t, errs[i])
+		require.NoError(t, errs[i])
 		require.NotNil(t, results[i])
-		require.EqualValues(t, demoEntity{Value1: "loaded-value"}, *results[i])
+		require.Equal(t, demoEntity{Value1: "loaded-value"}, *results[i])
 	}
 
 	cached, err := cut.Get(ctx, "key1")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, cached)
-	require.EqualValues(t, demoEntity{Value1: "loaded-value"}, *cached)
+	require.Equal(t, demoEntity{Value1: "loaded-value"}, *cached)
 }
 
 func TestMemoryCacheGetOrSetServesFromCache(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	var calls int
 	cut := NewMemoryCache[demoEntity]()
@@ -65,14 +66,15 @@ func TestMemoryCacheGetOrSetServesFromCache(t *testing.T) {
 
 	for range 3 {
 		value, err := cut.GetOrSet(ctx, "key1", loader, time.Minute)
-		require.Nil(t, err)
+		require.NoError(t, err)
 		require.NotNil(t, value)
-		require.EqualValues(t, demoEntity{Value1: "loaded-value"}, *value)
+		require.Equal(t, demoEntity{Value1: "loaded-value"}, *value)
 	}
 	require.Equal(t, 1, calls)
 }
 
 func TestMemoryCacheGetOrSetLoadsDifferentKeysIndependently(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cut := NewMemoryCache[demoEntity]()
 	firstLoadStarted := make(chan struct{})
@@ -110,6 +112,7 @@ func TestMemoryCacheGetOrSetLoadsDifferentKeysIndependently(t *testing.T) {
 }
 
 func TestMemoryCacheGetOrSetPropagatesAndDoesNotCacheErrors(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	assertFailure := errors.New("loader failed")
 	var calls int
@@ -129,9 +132,11 @@ func TestMemoryCacheGetOrSetPropagatesAndDoesNotCacheErrors(t *testing.T) {
 }
 
 func TestMemoryCacheGetOrSetSupportsNilValues(t *testing.T) {
+	t.Parallel()
 	cut := NewMemoryCache[any]()
 
 	value, err := cut.GetOrSet(context.Background(), "nil", func(context.Context) (any, error) {
+		//nolint:nilnil // the loader may legitimately return a nil value without an error
 		return nil, nil
 	}, time.Minute)
 	require.NoError(t, err)
@@ -150,6 +155,7 @@ func TestMemoryCacheGetOrSetSupportsNilValues(t *testing.T) {
 }
 
 func TestGetOrSetRechecksCacheAfterInitialMiss(t *testing.T) {
+	t.Parallel()
 	const callers = 2
 	base := NewMemoryCache[demoEntity]()
 	cut := &barrierCache{
@@ -186,6 +192,7 @@ func TestGetOrSetRechecksCacheAfterInitialMiss(t *testing.T) {
 }
 
 func TestGetOrSetWaiterCanCancelWithoutCancelingLoadOwner(t *testing.T) {
+	t.Parallel()
 	cut := NewMemoryCache[demoEntity]()
 	ownerCtx, cancelOwner := context.WithCancel(context.Background())
 	defer cancelOwner()
@@ -226,6 +233,7 @@ func TestGetOrSetWaiterCanCancelWithoutCancelingLoadOwner(t *testing.T) {
 }
 
 func TestGetOrSetRecoversLoaderPanicAndDoesNotCache(t *testing.T) {
+	t.Parallel()
 	cut := NewMemoryCache[demoEntity]()
 	loaderStarted := make(chan struct{})
 	releaseLoader := make(chan struct{})
@@ -285,6 +293,7 @@ func TestGetOrSetRecoversLoaderPanicAndDoesNotCache(t *testing.T) {
 }
 
 func TestGetOrSetLoadOwnerCancellationReachesActiveWaiter(t *testing.T) {
+	t.Parallel()
 	cut := NewMemoryCache[demoEntity]()
 	ownerCtx, cancelOwner := context.WithCancel(context.Background())
 	defer cancelOwner()
@@ -339,6 +348,7 @@ type getResult struct {
 
 type barrierCache struct {
 	Cache[demoEntity]
+
 	group              singleflight.Group
 	initialReadCount   int64
 	readCount          atomic.Int64
@@ -348,6 +358,7 @@ type barrierCache struct {
 
 type doneNotifyingContext struct {
 	context.Context
+
 	doneCalled chan struct{}
 	doneOnce   sync.Once
 }
@@ -361,6 +372,7 @@ func (c *barrierCache) Get(ctx context.Context, key string) (*demoEntity, error)
 	if c.readCount.Add(1) <= c.initialReadCount {
 		c.initialReads <- struct{}{}
 		<-c.releaseInitialRead
+		//nolint:nilnil // the fake signals its initial reads with a nil value and no error
 		return nil, nil
 	}
 	return c.Cache.Get(ctx, key)

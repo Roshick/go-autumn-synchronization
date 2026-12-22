@@ -1,4 +1,4 @@
-package locker
+package locker_test
 
 import (
 	"context"
@@ -6,19 +6,22 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/Roshick/go-autumn-synchronization/locker"
 )
 
 func TestMemoryLockerObtainAndRelease(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
-	cut := NewMemoryLocker()
+	cut := locker.NewMemoryLocker()
 
 	lCtx, cancel, err := cut.ObtainLock(ctx, "key1")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, lCtx)
 
 	// different keys can be locked in parallel
 	lCtx2, cancel2, err := cut.ObtainLock(ctx, "key2")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, lCtx2)
 	cancel2()
 
@@ -26,14 +29,15 @@ func TestMemoryLockerObtainAndRelease(t *testing.T) {
 
 	// a fresh lock on a different key must work immediately afterwards
 	lCtx3, cancel3, err := cut.ObtainLock(ctx, "key3")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, lCtx3)
 	cancel3()
 }
 
 func TestMemoryLockerCanceledContextReturns(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
-	cut := NewMemoryLocker()
+	cut := locker.NewMemoryLocker()
 
 	shortCtx, shortCancel := context.WithCancel(ctx)
 	shortCancel()
@@ -55,8 +59,9 @@ func TestMemoryLockerCanceledContextReturns(t *testing.T) {
 }
 
 func TestMemoryLockerTimeoutContextReturns(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
-	cut := NewMemoryLocker()
+	cut := locker.NewMemoryLocker()
 
 	occupyCtx, occupyCancel, err := cut.ObtainLock(ctx, "busy-key")
 	require.NoError(t, err)
@@ -75,7 +80,8 @@ func TestMemoryLockerTimeoutContextReturns(t *testing.T) {
 }
 
 func TestMemoryLockerWaiterAcquiresAfterRelease(t *testing.T) {
-	cut := NewMemoryLocker()
+	t.Parallel()
+	cut := locker.NewMemoryLocker()
 	ownerCtx, releaseOwner, err := cut.ObtainLock(context.Background(), "shared-key")
 	require.NoError(t, err)
 	require.NotNil(t, ownerCtx)
@@ -89,8 +95,8 @@ func TestMemoryLockerWaiterAcquiresAfterRelease(t *testing.T) {
 	waiterResult := make(chan lockResult, 1)
 	go func() {
 		close(waiterStarted)
-		waiterCtx, releaseWaiter, err := cut.ObtainLock(context.Background(), "shared-key")
-		waiterResult <- lockResult{ctx: waiterCtx, release: releaseWaiter, err: err}
+		waiterCtx, releaseWaiter, waiterErr := cut.ObtainLock(context.Background(), "shared-key")
+		waiterResult <- lockResult{ctx: waiterCtx, release: releaseWaiter, err: waiterErr}
 	}()
 	<-waiterStarted
 

@@ -1,3 +1,4 @@
+//nolint:testpackage // the tests exercise unexported internals of the cache package
 package cache
 
 import (
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"context"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,120 +20,124 @@ type demoEntity struct {
 }
 
 func TestEmptyMemoryCache(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	cut := NewMemoryCache[demoEntity]()
 
 	entries, err := cut.Entries(ctx)
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, entries)
 	require.Empty(t, entries)
 
 	keys, err := cut.Keys(ctx)
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, keys)
 	require.Empty(t, keys)
 
 	values, err := cut.Values(ctx)
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, values)
 	require.Empty(t, values)
 
 	got, err := cut.Get(ctx, "non-existing-key")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.Nil(t, got)
 }
 
 func TestPopulatedMemoryCache(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	cut := NewMemoryCache[demoEntity]()
 
 	e1 := demoEntity{
 		Value1: "value-for-v1",
-		Value2: p("value-for-v2"),
-		Value3: p(map[string]string{"mapkey1": "mapvalue1", "mapkey2": "mapvalue2"}),
+		Value2: new("value-for-v2"),
+		Value3: new(map[string]string{"mapkey1": "mapvalue1", "mapkey2": "mapvalue2"}),
 	}
 	err := cut.Set(ctx, "key1", e1, 6*time.Hour)
-	require.Nil(t, err)
+	require.NoError(t, err)
 
 	e2 := demoEntity{
 		Value1: "e2-value-for-v1",
-		Value2: p("e2-value-for-v2"),
-		Value3: p(map[string]string{"mapkey1": "e2-mapvalue1", "mapkey2": "e2-mapvalue2"}),
+		Value2: new("e2-value-for-v2"),
+		Value3: new(map[string]string{"mapkey1": "e2-mapvalue1", "mapkey2": "e2-mapvalue2"}),
 	}
 	err = cut.Set(ctx, "akey2", e2, 6*time.Hour)
-	require.Nil(t, err)
+	require.NoError(t, err)
 
 	entries, err := cut.Entries(ctx)
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, entries)
-	require.EqualValues(t, map[string]demoEntity{
+	require.Equal(t, map[string]demoEntity{
 		"key1":  e1,
 		"akey2": e2,
 	}, entries)
 
 	keys, err := cut.Keys(ctx)
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, keys)
 	require.Len(t, keys, 2)
 	require.Contains(t, keys, "akey2")
 	require.Contains(t, keys, "key1")
 
 	values, err := cut.Values(ctx)
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, values)
 	require.Len(t, values, 2)
 	require.Contains(t, values, e1)
 	require.Contains(t, values, e2)
 
 	got, err := cut.Get(ctx, "akey2")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, got)
-	require.EqualValues(t, e2, *got)
+	require.Equal(t, e2, *got)
 
 	err = cut.Remove(ctx, "akey2")
-	require.Nil(t, err)
+	require.NoError(t, err)
 
 	keys, err = cut.Keys(ctx)
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, keys)
 	require.Len(t, keys, 1)
 	require.Contains(t, keys, "key1")
 }
 
 func TestMemoryCacheDeepcopy(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	cut := NewMemoryCache[demoEntity]()
 
 	e1 := demoEntity{
 		Value1: "value-for-v1",
-		Value2: p("value-for-v2"),
-		Value3: p(map[string]string{"mapkey1": "mapvalue1", "mapkey2": "mapvalue2"}),
+		Value2: new("value-for-v2"),
+		Value3: new(map[string]string{"mapkey1": "mapvalue1", "mapkey2": "mapvalue2"}),
 	}
 	err := cut.Set(ctx, "key1", e1, 6*time.Hour)
-	require.Nil(t, err)
+	require.NoError(t, err)
 
 	e1.Value2 = nil
 	(*e1.Value3)["other"] = "stuff"
 	err = cut.Set(ctx, "key2", e1, 6*time.Hour)
-	require.Nil(t, err)
+	require.NoError(t, err)
 
 	e1orig := demoEntity{
 		Value1: "value-for-v1",
-		Value2: p("value-for-v2"),
-		Value3: p(map[string]string{"mapkey1": "mapvalue1", "mapkey2": "mapvalue2"}),
+		Value2: new("value-for-v2"),
+		Value3: new(map[string]string{"mapkey1": "mapvalue1", "mapkey2": "mapvalue2"}),
 	}
 	got, err := cut.Get(ctx, "key1")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, got)
-	require.EqualValues(t, e1orig, *got)
+	require.Equal(t, e1orig, *got)
 
 	got, err = cut.Get(ctx, "key2")
-	require.Nil(t, err)
+	require.NoError(t, err)
 	require.NotNil(t, got)
-	require.EqualValues(t, e1, *got)
+	require.Equal(t, e1, *got)
 }
 
 func TestMemoryCacheExpiresEntriesWithRetention(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.TODO()
 		cut := NewMemoryCache[demoEntity]()
@@ -177,6 +183,7 @@ func TestMemoryCacheExpiresEntriesWithRetention(t *testing.T) {
 }
 
 func TestMemoryCacheSetReplacesRetention(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.TODO()
 		cut := NewMemoryCache[demoEntity]()
@@ -198,6 +205,7 @@ func TestMemoryCacheSetReplacesRetention(t *testing.T) {
 }
 
 func TestMemoryCacheGetOrSetReloadsExpiredEntries(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.TODO()
 		cut := NewMemoryCache[demoEntity]()
@@ -222,6 +230,7 @@ func TestMemoryCacheGetOrSetReloadsExpiredEntries(t *testing.T) {
 }
 
 func TestMemoryCacheSweepsUnreadExpiredEntriesOnWrite(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.TODO()
 		cut := NewMemoryCache[int]().(*memoryCache[int])
@@ -242,7 +251,12 @@ func TestMemoryCacheSweepsUnreadExpiredEntriesOnWrite(t *testing.T) {
 		for i := range 1000 {
 			require.NoError(t, cut.Set(ctx, "fresh-"+strconv.Itoa(i), i, time.Minute))
 		}
-		require.LessOrEqual(t, stored(), 1000+minSweepWrites, "expired entries that are never read again are removed by writes")
+		require.LessOrEqual(
+			t,
+			stored(),
+			1000+minSweepWrites,
+			"expired entries that are never read again are removed by writes",
+		)
 
 		for i := range 1000 {
 			got, err := cut.Get(ctx, "fresh-"+strconv.Itoa(i))
@@ -253,14 +267,11 @@ func TestMemoryCacheSweepsUnreadExpiredEntriesOnWrite(t *testing.T) {
 }
 
 func TestMemoryCacheWithoutRetentionNeverSweeps(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	cut := NewMemoryCache[int]().(*memoryCache[int])
 	for i := range 2 * minSweepWrites {
 		require.NoError(t, cut.Set(ctx, strconv.Itoa(i), i, 0))
 	}
 	require.Zero(t, cut.writesSinceSweep.Load(), "caches without retention skip sweep bookkeeping")
-}
-
-func p[E any](v E) *E {
-	return &v
 }

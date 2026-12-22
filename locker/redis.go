@@ -2,9 +2,12 @@ package locker
 
 import (
 	"context"
+
 	"github.com/redis/rueidis"
 	"github.com/redis/rueidis/rueidislock"
 )
+
+const redisLockKeyMajority = 2
 
 type redisLocker struct {
 	locker rueidislock.Locker
@@ -18,7 +21,7 @@ func NewRedisLocker(
 		ClientOption: rueidis.ClientOption{
 			InitAddress: []string{redisURL},
 			Password:    redisPassword},
-		KeyMajority: 2,
+		KeyMajority: redisLockKeyMajority,
 	})
 
 	if err != nil {

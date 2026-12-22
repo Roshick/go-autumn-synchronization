@@ -132,6 +132,7 @@ func (c *memoryCache[Entity]) Get(
 	aulogging.Logger.Ctx(ctx).Debug().Printf("fetching value of '%s' from cache", key)
 	entry, ok := c.load(key, time.Now())
 	if !ok {
+		//nolint:nilnil // a cache miss is signalled by a nil value without an error
 		return nil, nil
 	}
 	return unmarshal[Entity](entry.value)
@@ -167,7 +168,10 @@ func (c *memoryCache[Entity]) load(key string, now time.Time) (*memoryEntry, boo
 	if !ok {
 		return nil, false
 	}
-	entry := value.(*memoryEntry)
+	entry, ok := value.(*memoryEntry)
+	if !ok {
+		return nil, false
+	}
 	if entry.expired(now) {
 		// Only delete this exact entry; a concurrent Set may have replaced it.
 		c.store.CompareAndDelete(key, entry)
@@ -180,12 +184,19 @@ func (c *memoryCache[Entity]) load(key string, now time.Time) (*memoryEntry, boo
 func (c *memoryCache[Entity]) rangeLive(fn func(key string, entry *memoryEntry) bool) {
 	now := time.Now()
 	c.store.Range(func(key, value any) bool {
-		entry := value.(*memoryEntry)
+		entry, ok := value.(*memoryEntry)
+		if !ok {
+			return true
+		}
 		if entry.expired(now) {
 			c.store.CompareAndDelete(key, entry)
 			return true
 		}
-		return fn(key.(string), entry)
+		name, ok := key.(string)
+		if !ok {
+			return true
+		}
+		return fn(name, entry)
 	})
 }
 
