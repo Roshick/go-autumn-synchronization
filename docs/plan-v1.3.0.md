@@ -109,6 +109,44 @@ The implementation delegates lock acquisition, reads timestamps from the supplie
 
 **Tests:** No code test is needed; verify the wording matches `locker/memory.go` and its cancellation tests.
 
+## 6. Resilient fallback cache for Redis outages
+
+**Why:** When Redis becomes unreachable or slows down, `redisCache` calls block until the underlying client fails or the caller's context expires, and then the operation fails for the caller. Applications that use the cache as a coordination or performance aid should not turn a Redis outage into user-facing request failures. Every application currently solves this by wrapping `Cache[Entity]` in hand-rolled fallback logic, which duplicates the same timeout, cooldown, and degradation bookkeeping.
+
+**Targets:** New `cache/fallback.go` and `cache` tests; `README.md`.
+
+**Proposed API:**
+
+```go
+type FallbackOptions struct {
+	OperationTimeout time.Duration
+	Cooldown         time.Duration
+}
+
+func NewFallbackCache[Entity any](
+	name string,
+	newPrimary func() (Cache[Entity], error),
+	fallback Cache[Entity],
+	opts FallbackOptions,
+) Cache[Entity]
+```
+
+The result is a `Cache[Entity]` that routes every operation to the primary backend with a per-call timeout (`OperationTimeout`). On timeout or error the operation is served from the in-process `fallback` cache (typically `NewMemoryCache`), and the primary is marked unavailable for `Cooldown` so subsequent calls do not pay the timeout penalty. During cooldown, calls go straight to the fallback. The primary connects lazily, so constructing the wrapper never blocks or fails when Redis is down, and it is retried when the cooldown elapses. Caller-context cancellation must propagate rather than being counted as a primary failure.
+
+Because constructors return `Cache[Entity]`, expose observability through an optional interface, consistent with the pattern in section 3:
+
+```go
+type DegradedCache interface {
+	Degraded() bool
+}
+```
+
+Implement `Degraded` on the concrete wrapper so applications can log or export metric state; the `Cache` interface is unchanged.
+
+**Compatibility:** Fully additive. No existing constructor, interface, or behavior changes; the wrapper composes existing `Cache` implementations and works with any caller-supplied pair (for example, a Redis primary and a memory fallback). Callers that do not use it are unaffected.
+
+**Tests:** Verify operations are served from the primary when healthy; a hanging primary times out and falls back within `OperationTimeout`; errors during cooldown skip the primary and are served from the fallback; the primary is retried after the cooldown; lazy construction succeeds with an unreachable primary; caller cancellation propagates without degrading; and `Degraded` reflects the current state.
+
 ## Deliberately unchanged
 
 - **The eight-method `Cache` interface:** Do not split or otherwise change it; requiring changes from custom implementers would be source-incompatible.
@@ -120,5 +158,6 @@ The implementation delegates lock acquisition, reads timestamps from the supplie
 1. Redis client injection and lifecycle (`Close`).
 2. Built-in coordinator and periodic-runner hardening.
 3. Redis bulk reads and the memory-locker README correction.
+4. Resilient fallback cache.
 
 Each pull request should preserve the existing public interfaces and constructors, include the tests described above, and target a minor release. Resolve the `Config.FailureBackoff` source-compatibility choice before implementing runner backoff.
