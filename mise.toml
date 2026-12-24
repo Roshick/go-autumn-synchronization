@@ -1,0 +1,15 @@
+[tools]
+go = "1.27.5"
+golangci-lint = "2.16.0"
+
+[tasks.fmt]
+description = "Check gofmt formatting (mirrors CI)"
+run = 'out="$(gofmt -l .)"; if [ -n "$out" ]; then echo "$out"; gofmt -d .; exit 1; fi'
+
+[tasks.lint]
+description = "Run golangci-lint (mirrors CI)"
+run = "golangci-lint run --timeout 5m"
+
+[tasks.test]
+description = "Run vet + unit tests (mirrors CI)"
+run = "go vet ./... && go test ./..."
