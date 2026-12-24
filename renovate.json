@@ -23,10 +23,7 @@
       ],
       "depNameTemplate": "golangci/golangci-lint",
       "datasourceTemplate": "github-tags",
-      "versioningTemplate": "semver",
-      "depName": "golangci/golangci-lint",
-      "datasource": "github-tags",
-      "versioning": "semver"
+      "versioningTemplate": "semver"
     }
   ]
 }
