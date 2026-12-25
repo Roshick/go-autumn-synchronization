@@ -95,8 +95,17 @@ ctx, cancel, err := l.ObtainLock(ctx, "my-key")
 defer cancel()
 ```
 
-Note that `NewMemoryLocker` is non-blocking: a caller that cannot obtain the lock
-returns as soon as its context is done, without holding the lock.
+Note that `NewMemoryLocker` is single-process only. `ObtainLock` blocks until
+the lock is obtained or the context is done, in which case the lock is not
+held. To attempt an acquisition without blocking, use the optional
+`locker.TryLocker` interface:
+
+```go
+if tryLocker, ok := l.(locker.TryLocker); ok {
+	lockCtx, cancel, acquired, err := tryLocker.TryObtainLock(ctx, "my-key")
+	// acquired is false without an error when the lock is held elsewhere
+}
+```
 
 ### Periodic Task
 
