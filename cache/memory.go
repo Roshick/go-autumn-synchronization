@@ -162,6 +162,12 @@ func (c *memoryCache[Entity]) RemainingRetention(
 	return entry.expiresAt.Sub(now), nil
 }
 
+// Close is a no-op for the memory backend. It exists so that code written
+// against the optional Close pattern (interface{ Close() }) works uniformly
+// across backends.
+func (c *memoryCache[Entity]) Close() {
+}
+
 // load returns the live entry for key and removes it if it has expired.
 func (c *memoryCache[Entity]) load(key string, now time.Time) (*memoryEntry, bool) {
 	value, ok := c.store.Load(key)
