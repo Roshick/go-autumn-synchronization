@@ -48,7 +48,7 @@ func NewRedisLocker(
 // instances. The caller keeps ownership of the client: Close on the returned
 // locker does not close it. Since the constructor returns the Locker
 // interface, close it via the optional pattern:
-// if closer, ok := l.(io.Closer); ok { closer.Close() }.
+// if closer, ok := l.(interface{ Close() }); ok { closer.Close() }.
 func NewRedisLockerWithClient(
 	client rueidis.Client,
 ) (Locker, error) {

@@ -11,8 +11,9 @@ and a single-instance periodic task runner.
 ## Features
 
 - 🗄️ **Generic Cache** - a `Cache[Entity]` interface with in-memory and Redis backends; `GetOrSet` coalesces concurrent loads for each key
-- 🔒 **Distributed Locker** - a `Locker` interface with best-effort in-memory and Redis-backed (majority quorum) implementations
-- ⏰ **Periodic Single Task** - a task runner that executes a task at a fixed interval across a cluster, coordinated through the same `Coordinator`/`Locker` abstraction
+- 🛟 **Fallback Cache** - serve operations from an in-process cache when a Redis backend is slow or unreachable
+- 🔒 **Distributed Locker** - a `Locker` interface with best-effort in-memory and Redis-backed (majority quorum) implementations, plus optional non-blocking `TryLocker`
+- ⏰ **Periodic Single Task** - a task runner that executes a task at a fixed interval across a cluster, with a built-in coordinator
 - 🧬 **Generics throughout** - strongly typed cache and locker APIs
 
 ## Table of Contents
@@ -23,6 +24,8 @@ and a single-instance periodic task runner.
   - [Locker](#locker)
   - [Periodic Task](#periodic-task)
 - [Migrating from 0.x](#migrating-from-0x)
+- [Migrating to v1.1.0](#migrating-to-v110)
+- [Migrating to v1.3.0](#migrating-to-v130)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -77,6 +80,66 @@ passed to the loader; canceling it cancels that load for all waiters.
 Deduplication is local to one cache instance, not shared across processes, even
 when using Redis.
 
+#### Client injection and lifecycle
+
+`NewRedisCache` creates its own `rueidis` client. Use `NewRedisCacheWithClient`
+to pass a pre-configured client (TLS, database selection, Sentinel or Cluster
+addresses, timeouts) or to share one client across caches:
+
+```go
+client, err := rueidis.NewClient(rueidis.ClientOption{InitAddress: []string{redisURL}})
+if err != nil {
+	return err
+}
+c := cache.NewRedisCacheWithClient[MyEntity](client, "my-cache")
+```
+
+The caller keeps ownership of an injected client: `Close` on a cache built with
+`NewRedisCacheWithClient` leaves it open, while a cache built with
+`NewRedisCache` closes the client it created. Both `Close` calls are safe to
+repeat. Because the constructors return the `Cache` interface, reach `Close`
+through the optional pattern:
+
+```go
+if closer, ok := c.(interface{ Close() }); ok {
+	closer.Close()
+}
+```
+
+#### Fallback cache
+
+`NewFallbackCache` wraps a primary backend with an in-process fallback so that a
+slow or unreachable Redis degrades instead of failing calls. The primary
+connects lazily, so the application starts even when Redis is down:
+
+```go
+c := cache.NewFallbackCache(
+	"my-cache",
+	func() (cache.Cache[MyEntity], error) {
+		return cache.NewRedisCache[MyEntity](redisURL, redisPassword, "my-cache")
+	},
+	cache.NewMemoryCache[MyEntity](), // in-process fallback
+	cache.FallbackOptions{
+		OperationTimeout: 200 * time.Millisecond, // per-call bound on the primary
+		Cooldown:         30 * time.Second,       // skip a failing primary this long
+	},
+)
+
+if degraded, ok := c.(cache.DegradedCache); ok {
+	// degraded.Degraded() reports whether calls are currently served
+	// from the fallback
+	_ = degraded
+}
+```
+
+Operations time out or fail on the primary are served from the fallback and
+retry the primary after the cooldown. Cancellation of the caller's context
+propagates to the caller and does not degrade the cache.
+
+The Redis backend lists keys with `SCAN` in batches and fetches entries with
+batched `MGET` commands, so bulk reads do not block Redis with `KEYS` or issue
+one round-trip per entry.
+
 ### Locker
 
 The `locker` package provides mutual exclusion primitives for applications and
@@ -106,6 +169,12 @@ if tryLocker, ok := l.(locker.TryLocker); ok {
 	// acquired is false without an error when the lock is held elsewhere
 }
 ```
+
+Both built-in lockers implement `TryLocker`; `NewMemoryLocker` makes a single
+acquisition attempt and `NewRedisLocker` uses the underlying `rueidislock`
+try-lock. Like the caches, the lockers accept an injected client via
+`NewRedisLockerWithClient` and offer an idempotent `Close` (see the cache
+section for the optional `Close` pattern).
 
 ### Periodic Task
 
@@ -138,6 +207,37 @@ runner := periodictask.NewSingleTaskRunner(
 <-runner.Done() // closed when the runner terminates
 ```
 
+v1.3.0 ships a built-in coordinator that combines a locker with a timestamp
+cache, so callers no longer wire those pieces together:
+
+```go
+redisLocker, err := locker.NewRedisLocker(redisURL, redisPassword)
+if err != nil {
+	return err
+}
+timestamps := cache.NewMemoryCache[time.Time]()
+
+coordinator := periodictask.NewCoordinator(redisLocker, timestamps, 48*time.Hour)
+runner := periodictask.NewSingleTaskRunner(ctx, "my-periodic-task", task, coordinator, &config)
+```
+
+Invalid `Config` values (non-positive durations) are normalized to defaults.
+Set `FailureBackoff` to rate-limit retries after task failures; the zero value
+keeps retrying on every tick:
+
+```go
+config := periodictask.Config{
+	TaskInterval:    60 * time.Minute,
+	TaskTimeout:     10 * time.Minute,
+	RunnerFrequency: 10 * time.Second,
+	FailureBackoff:  5 * time.Minute, // wait this long after a failed run
+}
+```
+
+The runner skips ticks while the lock is held elsewhere, recovers from panics
+in the task function (the panic is logged with a stack trace and reported as
+an error), and reuses a single timer instead of allocating one per tick.
+
 ## Migrating from 0.x
 
 v1.0.0 is a breaking release. Changes from 0.x:
@@ -163,6 +263,22 @@ v1.1.0 includes two source-incompatible cache changes:
   wrapper with direct calls to `GetOrSet`.
 - **Cached repository**: the `cachedrepository` package has been removed. Migrate
   callers away from its repository, processor and hooks APIs before upgrading.
+
+## Migrating to v1.3.0
+
+v1.3.0 is fully additive apart from one source-incompatible edge case:
+
+- **`periodictask.Config`**: the new `FailureBackoff` field means positional
+  (unkeyed) struct literals like
+  `periodictask.Config{time.Hour, 10 * time.Minute, 10 * time.Second}` no longer
+  compile. Use keyed literals, which is the existing convention throughout this
+  README and the tests. Zero `FailureBackoff` keeps the v1.2 behavior of
+  retrying on every tick.
+
+Everything else is opt-in: injected Redis clients
+(`NewRedisCacheWithClient`, `NewRedisLockerWithClient`), the `Close` methods,
+the optional `locker.TryLocker` interface, the built-in
+`periodictask.NewCoordinator`, and the `cache.NewFallbackCache` wrapper.
 
 ## Contributing
 

@@ -57,7 +57,8 @@ func NewRedisCache[Entity any](
 // Cluster addresses, timeouts) and share one client across instances. The
 // caller keeps ownership of the client: Close on the returned cache does not
 // close it. Since the constructor returns the Cache interface, close it via
-// the optional pattern: if closer, ok := c.(io.Closer); ok { closer.Close() }.
+// the optional pattern: if closer, ok := c.(interface{ Close() }); ok {
+// closer.Close() }.
 func NewRedisCacheWithClient[Entity any](
 	client rueidis.Client,
 	key string,

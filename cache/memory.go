@@ -163,7 +163,8 @@ func (c *memoryCache[Entity]) RemainingRetention(
 }
 
 // Close is a no-op for the memory backend. It exists so that code written
-// against the optional [io.Closer] pattern works uniformly across backends.
+// against the optional Close pattern (interface{ Close() }) works uniformly
+// across backends.
 func (c *memoryCache[Entity]) Close() {
 }
 
