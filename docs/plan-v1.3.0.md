@@ -29,6 +29,8 @@ if closer, ok := c.(interface{ Close() }); ok {
 }
 ```
 
+`rueidis.Client.Close()` returns no value, so the backend `Close()` methods return nothing as well; there is no failure to propagate.
+
 **Compatibility:** Existing constructors, interfaces, and custom implementations remain valid. Client injection and concrete `Close()` methods are opt-in. Ownership is explicit, so sharing an injected client does not transfer its lifecycle to a cache or locker.
 
 **Tests:** Verify injected clients are used and remain open after backend `Close`; owned clients are closed; repeated `Close` is safe; memory backend `Close` is harmless; and a locker can be created through `ClientBuilder` without closing a caller-owned client.
@@ -74,7 +76,7 @@ The implementation delegates lock acquisition, reads timestamps from the supplie
   ```
 
   Implement non-blocking acquisition for the memory and Redis lockers. The built-in coordinator should forward this optional capability when its underlying locker supports it. The runner uses it through a type assertion and skips the tick when the lock is held; custom coordinators that do not implement `TryLocker` retain the current blocking behavior.
-- Make failure backoff opt-in, with zero meaning the current per-tick retry behavior. Prefer a new runner option (for example, `WithFailureBackoff`) rather than adding a field to exported `Config`: adding a field is compatible with keyed literals but can break external unkeyed struct literals. If a `Config.FailureBackoff` field is chosen instead, document that narrow source-compatibility risk and confirm it is acceptable before implementation.
+- Make failure backoff opt-in, with zero meaning the current per-tick retry behavior. **Decision (2026-12-25): add a `FailureBackoff time.Duration` field to `Config`** rather than introducing a functional-options mechanism. Rationale: the config struct with `nil → CreateDefaultConfig()` is the library's only configuration mechanism today (every constructor takes plain arguments, no options pattern exists), and a second mechanism for one field would be inconsistent. The optional-interface pattern used elsewhere in this plan applies to sealed interfaces (`Cache`, `Locker`, `Coordinator`), which do not constrain a library-owned struct. The residual risk — external code constructing `Config` with unkeyed struct literals — is accepted and handled the way the project handled the v1.1.0 source-incompatible cache changes: a "Migrating to v1.3.0" README note stating that unkeyed `Config` literals must switch to keyed literals. All in-repo usages (README example, tests) already use keyed literals. Zero value keeps every existing keyed-literal caller compiling and behaving identically.
 - Replace repeated `time.After` allocations with a reusable timer while preserving cancellation and the configured runner frequency.
 
 **Compatibility:** Existing `Locker` and `Coordinator` implementations need not add try-lock support. Existing runner construction remains valid, and backoff is disabled unless requested. Avoid changing the exported `Config` shape if strict source compatibility for unkeyed literals is required.
@@ -160,4 +162,4 @@ Implement `Degraded` on the concrete wrapper so applications can log or export m
 3. Redis bulk reads and the memory-locker README correction.
 4. Resilient fallback cache.
 
-Each pull request should preserve the existing public interfaces and constructors, include the tests described above, and target a minor release. Resolve the `Config.FailureBackoff` source-compatibility choice before implementing runner backoff.
+Each pull request should preserve the existing public interfaces and constructors, include the tests described above, and target a minor release. The `Config.FailureBackoff` source-compatibility choice is resolved: a `Config` field, with the unkeyed-literal caveat documented in a v1.3.0 migration note (see section 3).
