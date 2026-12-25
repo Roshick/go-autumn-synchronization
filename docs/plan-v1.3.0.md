@@ -135,6 +135,8 @@ func NewFallbackCache[Entity any](
 
 The result is a `Cache[Entity]` that routes every operation to the primary backend with a per-call timeout (`OperationTimeout`). On timeout or error the operation is served from the in-process `fallback` cache (typically `NewMemoryCache`), and the primary is marked unavailable for `Cooldown` so subsequent calls do not pay the timeout penalty. During cooldown, calls go straight to the fallback. The primary connects lazily, so constructing the wrapper never blocks or fails when Redis is down, and it is retried when the cooldown elapses. Caller-context cancellation must propagate rather than being counted as a primary failure.
 
+The design is a port of the hand-rolled `resilientcache.FallbackCache` in `manifest-maestro` (the consumer this section abstracts), keeping its proven behaviors: `Remove` clears the fallback as well (entries may live in either cache), the primary connects outside the wrapper's lock so concurrent calls are served from the fallback instead of queuing behind a connection attempt, and "degraded" is a sticky state cleared on the next successful primary operation, independent of the cooldown window. The library version additionally treats a non-positive `OperationTimeout` as "no timeout wrapper" and exposes observability via the optional `DegradedCache` interface instead of a concrete return type.
+
 Because constructors return `Cache[Entity]`, expose observability through an optional interface, consistent with the pattern in section 3:
 
 ```go
