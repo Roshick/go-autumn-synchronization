@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	aulogging "github.com/StephanHCB/go-autumn-logging"
@@ -16,6 +17,12 @@ type redisCache[Entity any] struct {
 	client rueidis.Client
 	key    string
 	group  singleflight.Group
+
+	// ownsClient is true when this cache created the client itself and
+	// therefore closes it in Close.
+	ownsClient bool
+	// closed makes Close idempotent.
+	closed atomic.Bool
 }
 
 func NewRedisCache[Entity any](
@@ -32,9 +39,38 @@ func NewRedisCache[Entity any](
 	}
 
 	return &redisCache[Entity]{
+		client:     client,
+		key:        key,
+		ownsClient: true,
+	}, nil
+}
+
+// NewRedisCacheWithClient returns a cache that uses the given rueidis client,
+// which lets callers configure options (TLS, database selection, Sentinel or
+// Cluster addresses, timeouts) and share one client across instances. The
+// caller keeps ownership of the client: Close on the returned cache does not
+// close it. Since the constructor returns the Cache interface, close it via
+// the optional pattern: if closer, ok := c.(io.Closer); ok { closer.Close() }.
+func NewRedisCacheWithClient[Entity any](
+	client rueidis.Client,
+	key string,
+) Cache[Entity] {
+	return &redisCache[Entity]{
 		client: client,
 		key:    key,
-	}, nil
+	}
+}
+
+// Close closes the underlying rueidis client if this cache owns it. Caches
+// built by NewRedisCacheWithClient leave the caller-owned client open.
+// Repeated calls are safe.
+func (c *redisCache[Entity]) Close() {
+	if !c.ownsClient {
+		return
+	}
+	if c.closed.CompareAndSwap(false, true) {
+		c.client.Close()
+	}
 }
 
 func (c *redisCache[Entity]) GetOrSet(
