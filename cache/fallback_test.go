@@ -221,3 +221,61 @@ func TestFallbackCacheRemoveClearsFallback(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, inFallback)
 }
+
+func TestFallbackCacheDelegatesGetOrSetToHealthyPrimary(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	primary := NewMemoryCache[demoEntity]()
+	wrapper, _, _ := newTestFallback(t, func() (Cache[demoEntity], error) { return primary, nil })
+
+	var loaderCalls int
+	value, err := wrapper.GetOrSet(ctx, "k", func(context.Context) (demoEntity, error) {
+		loaderCalls++
+		return demoEntity{Value1: "loaded"}, nil
+	}, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, value)
+	require.Equal(t, "loaded", value.Value1)
+	require.Equal(t, 1, loaderCalls)
+
+	cached, err := wrapper.Get(ctx, "k")
+	require.NoError(t, err)
+	require.NotNil(t, cached)
+	require.Equal(t, "loaded", cached.Value1)
+	require.Equal(t, 1, loaderCalls, "the second call must be served by the primary without reloading")
+	require.False(t, wrapper.Degraded())
+}
+
+func TestFallbackCacheDelegatesToFallbackWhileDegraded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	wrapper, _, _ := newTestFallback(t, func() (Cache[demoEntity], error) {
+		return nil, errors.New("primary is down")
+	})
+
+	value, err := wrapper.GetOrSet(ctx, "k", func(context.Context) (demoEntity, error) {
+		return demoEntity{Value1: "from-loader"}, nil
+	}, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, value)
+	require.Equal(t, "from-loader", value.Value1)
+	require.True(t, wrapper.Degraded())
+
+	entries, err := wrapper.Entries(ctx)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "from-loader", entries["k"].Value1)
+
+	keys, err := wrapper.Keys(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"k"}, keys)
+
+	values, err := wrapper.Values(ctx)
+	require.NoError(t, err)
+	require.Len(t, values, 1)
+	require.Equal(t, "from-loader", values[0].Value1)
+
+	remaining, err := wrapper.RemainingRetention(ctx, "k")
+	require.NoError(t, err)
+	require.Positive(t, remaining)
+}

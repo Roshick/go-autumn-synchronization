@@ -275,3 +275,21 @@ func TestMemoryCacheWithoutRetentionNeverSweeps(t *testing.T) {
 	}
 	require.Zero(t, cut.writesSinceSweep.Load(), "caches without retention skip sweep bookkeeping")
 }
+
+func TestMemoryCacheClose(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := NewMemoryCache[demoEntity]()
+	require.NoError(t, c.Set(ctx, "k", demoEntity{Value1: "v"}, time.Minute))
+
+	// Close is an optional pattern outside the Cache interface:
+	// closer, ok := c.(interface{ Close() }); ok { closer.Close() }
+	closer, ok := c.(interface{ Close() })
+	require.True(t, ok, "the memory backend must support the optional Close pattern")
+	closer.Close() // no-op, must not panic and must keep the cache functional
+
+	value, err := c.Get(ctx, "k")
+	require.NoError(t, err)
+	require.NotNil(t, value)
+	require.Equal(t, "v", value.Value1)
+}
