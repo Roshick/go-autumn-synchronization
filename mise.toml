@@ -13,3 +13,7 @@ run = "golangci-lint run --timeout 5m"
 [tasks.test]
 description = "Run vet + unit tests (mirrors CI)"
 run = "go vet ./... && go test ./..."
+
+[tasks.test-race]
+description = "Run unit tests with the race detector (mirrors CI)"
+run = "go test -race -count=1 -timeout 120s ./..."
