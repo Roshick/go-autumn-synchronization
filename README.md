@@ -6,7 +6,7 @@ and a single-instance periodic task runner.
 
 [![Go Version](https://img.shields.io/badge/go-1.26%2B-blue.svg)](https://golang.org/dl/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Build](https://github.com/Roshick/go-autumn-synchronization/workflows/Build/badge.svg)](https://github.com/Roshick/go-autumn-synchronization/actions)
+[![Build](https://github.com/Roshick/go-autumn-synchronization/actions/workflows/build.yaml/badge.svg)](https://github.com/Roshick/go-autumn-synchronization/actions/workflows/build.yaml)
 
 ## Features
 
