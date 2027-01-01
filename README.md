@@ -58,6 +58,10 @@ c, err := cache.NewRedisCache[MyEntity](redisURL, redisPassword, "my-cache")
 
 `NewMemoryCache` marshals values to JSON on `Set` and unmarshals them on every
 read, so each caller receives a private copy and mutation is always safe.
+Plain `[]byte` values are an exception: they are stored as raw bytes and copied
+with `slices.Clone` instead of paying the base64 JSON round trip, which keeps
+large payloads (chart tarballs, archives, blobs) cheap on the warm path while
+preserving the same copy-per-access isolation.
 `NewNativeCache` skips that round trip and hands out the stored value itself,
 which is significantly faster for large values (e.g. multi-megabyte payloads)
 but requires callers to treat cached values as immutable: reference fields

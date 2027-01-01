@@ -293,3 +293,108 @@ func TestMemoryCacheClose(t *testing.T) {
 	require.NotNil(t, value)
 	require.Equal(t, "v", value.Value1)
 }
+
+func TestMemoryCacheByteSliceRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.TODO()
+	cut := NewMemoryCache[[]byte]()
+
+	payload := []byte("chart tarball bytes")
+	require.NoError(t, cut.Set(ctx, "chart", payload, time.Hour))
+
+	got, err := cut.Get(ctx, "chart")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, payload, *got)
+
+	entries, err := cut.Entries(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string][]byte{"chart": payload}, entries)
+
+	values, err := cut.Values(ctx)
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{payload}, values)
+}
+
+func TestMemoryCacheByteSliceIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := context.TODO()
+	cut := NewMemoryCache[[]byte]()
+
+	payload := []byte("original")
+	require.NoError(t, cut.Set(ctx, "key", payload, time.Hour))
+
+	// Mutating the caller's slice after Set must not reach the cache.
+	payload[0] = 'X'
+	got, err := cut.Get(ctx, "key")
+	require.NoError(t, err)
+	require.Equal(t, []byte("original"), *got, "Set stores a copy of the value")
+
+	// Mutating a value handed out by Get must not reach the cache or other
+	// callers.
+	(*got)[0] = 'Y'
+	other, err := cut.Get(ctx, "key")
+	require.NoError(t, err)
+	require.Equal(t, []byte("original"), *other, "Get hands out a private copy")
+}
+
+func TestMemoryCacheByteSliceNilAndEmpty(t *testing.T) {
+	t.Parallel()
+	ctx := context.TODO()
+	cut := NewMemoryCache[[]byte]()
+
+	require.NoError(t, cut.Set(ctx, "nil", nil, time.Hour))
+	got, err := cut.Get(ctx, "nil")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Nil(t, *got, "a nil byte slice round-trips as nil")
+
+	require.NoError(t, cut.Set(ctx, "empty", []byte{}, time.Hour))
+	got, err = cut.Get(ctx, "empty")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, []byte{}, *got, "an empty byte slice round-trips as empty")
+}
+
+func TestMemoryCacheByteSliceStoresRawBytes(t *testing.T) {
+	t.Parallel()
+	ctx := context.TODO()
+	cut := NewMemoryCache[[]byte]().(*memoryCache[[]byte])
+
+	payload := []byte{0x01, 0x02, 0x03}
+	require.NoError(t, cut.Set(ctx, "raw", payload, time.Hour))
+
+	cut.store.Range(func(_, value any) bool {
+		entry, ok := value.(*storedEntry[any])
+		require.True(t, ok)
+		stored, ok := entry.value.([]byte)
+		require.True(t, ok, "byte slices are stored raw, not base64-encoded as JSON")
+		require.Equal(t, payload, stored)
+		return true
+	})
+}
+
+func TestMemoryCacheGetOrSetByteSlice(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.TODO()
+		cut := NewMemoryCache[[]byte]()
+		loads := 0
+		loader := func(context.Context) ([]byte, error) {
+			loads++
+			return []byte("loaded bytes"), nil
+		}
+
+		for range 2 {
+			got, err := cut.GetOrSet(ctx, "key", loader, time.Minute)
+			require.NoError(t, err)
+			require.Equal(t, []byte("loaded bytes"), *got)
+		}
+		require.Equal(t, 1, loads, "a live entry is served from the cache")
+
+		time.Sleep(time.Minute)
+		_, err := cut.GetOrSet(ctx, "key", loader, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, 2, loads, "an expired entry is loaded again")
+	})
+}

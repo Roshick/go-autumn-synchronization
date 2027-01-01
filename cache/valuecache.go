@@ -15,8 +15,9 @@ const minSweepWrites = 64
 
 // valueCache is the shared storage core of the in-process caches: a concurrent
 // map with lazy entry expiry and write-amortized sweeps, plus the singleflight
-// group used by GetOrSet. The value type is a storage detail: the JSON-copying
-// memory cache stores strings, the native cache stores the values themselves.
+// group used by GetOrSet. The value type is a storage detail: the copying
+// memory cache stores JSON strings plus raw byte slices, the native cache
+// stores the values themselves.
 //
 // The zero value is ready to use.
 type valueCache[Stored any] struct {
