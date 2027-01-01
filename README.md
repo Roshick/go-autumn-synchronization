@@ -10,7 +10,7 @@ and a single-instance periodic task runner.
 
 ## Features
 
-- 🗄️ **Generic Cache** - a `Cache[Entity]` interface with in-memory and Redis backends; `GetOrSet` coalesces concurrent loads for each key
+- 🗄️ **Generic Cache** - a `Cache[Entity]` interface with in-memory (copying and native variants) and Redis backends; `GetOrSet` coalesces concurrent loads for each key
 - 🛟 **Fallback Cache** - serve operations from an in-process cache when a Redis backend is slow or unreachable
 - 🔒 **Distributed Locker** - a `Locker` interface with best-effort in-memory and Redis-backed (majority quorum) implementations, plus optional non-blocking `TryLocker`
 - ⏰ **Periodic Single Task** - a task runner that executes a task at a fixed interval across a cluster, with a built-in coordinator
@@ -45,12 +45,29 @@ bulk reads, retention-aware writes and removal:
 ```go
 import "github.com/Roshick/go-autumn-synchronization/cache"
 
-// in-memory (single process)
+// in-memory (single process), copies values via JSON on every access
 c := cache.NewMemoryCache[MyEntity]()
+
+// in-memory (single process), stores values as they are (values must be
+// immutable by contract, see the nativeCache documentation)
+c := cache.NewNativeCache[MyEntity]()
 
 // or Redis-backed (shared between processes)
 c, err := cache.NewRedisCache[MyEntity](redisURL, redisPassword, "my-cache")
 ```
+
+`NewMemoryCache` marshals values to JSON on `Set` and unmarshals them on every
+read, so each caller receives a private copy and mutation is always safe.
+Plain `[]byte` values are an exception: they are stored as raw bytes and copied
+with `slices.Clone` instead of paying the base64 JSON round trip, which keeps
+large payloads (chart tarballs, archives, blobs) cheap on the warm path while
+preserving the same copy-per-access isolation.
+`NewNativeCache` skips that round trip and hands out the stored value itself,
+which is significantly faster for large values (e.g. multi-megabyte payloads)
+but requires callers to treat cached values as immutable: reference fields
+such as maps, slices and pointers are shared with the cache. Use it only when
+you control every writer, e.g. for lookup structures built once and only read
+afterwards.
 
 Both backends honor a positive retention passed to `Set` or `GetOrSet`; a zero
 or negative retention stores the value without expiry. Writing a key again

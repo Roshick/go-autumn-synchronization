@@ -3,48 +3,33 @@ package cache
 import (
 	"context"
 	"encoding/json"
-	"math"
-	"sync"
-	"sync/atomic"
+	"fmt"
+	"slices"
 	"time"
 
 	aulogging "github.com/StephanHCB/go-autumn-logging"
-	"golang.org/x/sync/singleflight"
 )
 
-// minSweepWrites is the minimum number of writes between two sweeps that
-// remove expired entries which are never looked up again.
-const minSweepWrites = 64
-
-// memoryCache stores JSON copies of values. Entries written with a positive
+// memoryCache stores copies of values. Entries written with a positive
 // retention expire lazily: expired entries are never returned and are removed
 // when they are accessed or by a sweep that runs on writes. No background
 // goroutine is started.
+//
+// Values are copied on Set and on every Get so callers receive private
+// copies: mutating a value never affects the cache or other callers. Plain
+// []byte values take a fast path that stores the raw bytes and copies them
+// with [slices.Clone] instead of paying the base64 JSON round trip, which
+// dominates the cost for large byte slices. Values that must not pay any copy
+// cost can use [NewNativeCache], which requires the values to be immutable by
+// contract.
 type memoryCache[Entity any] struct {
-	store sync.Map
-	group singleflight.Group
-
-	// hasExpiring enables sweeps once any entry was written with retention.
-	hasExpiring atomic.Bool
-	// writesSinceSweep and sweepThreshold amortize sweeps: a sweep runs once
-	// the number of writes reaches the number of entries left by the last one.
-	writesSinceSweep atomic.Int64
-	sweepThreshold   atomic.Int64
-	sweeping         atomic.Bool
-}
-
-type memoryEntry struct {
-	value string
-	// expiresAt is zero for entries without retention.
-	expiresAt time.Time
-}
-
-func (e *memoryEntry) expired(now time.Time) bool {
-	return !e.expiresAt.IsZero() && !now.Before(e.expiresAt)
+	// The store holds strings (JSON-encoded values) and raw []byte values
+	// (the byte-slice fast path), so the storage type is any.
+	valueCache[any]
 }
 
 func NewMemoryCache[Entity any]() Cache[Entity] {
-	return &memoryCache[Entity]{store: sync.Map{}}
+	return &memoryCache[Entity]{}
 }
 
 func (c *memoryCache[Entity]) GetOrSet(
@@ -62,8 +47,8 @@ func (c *memoryCache[Entity]) Entries(
 	aulogging.Logger.Ctx(ctx).Debug().Printf("fetching all entries from cache")
 	entries := make(map[string]Entity)
 	var firstError error
-	c.rangeLive(func(key string, entry *memoryEntry) bool {
-		vPtr, err := unmarshal[Entity](entry.value)
+	c.rangeLive(func(key string, entry *storedEntry[any]) bool {
+		vPtr, err := decode[Entity](entry.value)
 		if err != nil {
 			firstError = err
 			return false
@@ -79,7 +64,7 @@ func (c *memoryCache[Entity]) Keys(
 ) ([]string, error) {
 	aulogging.Logger.Ctx(ctx).Debug().Printf("fetching all keys from cache")
 	keys := make([]string, 0)
-	c.rangeLive(func(key string, _ *memoryEntry) bool {
+	c.rangeLive(func(key string, _ *storedEntry[any]) bool {
 		keys = append(keys, key)
 		return true
 	})
@@ -92,8 +77,8 @@ func (c *memoryCache[Entity]) Values(
 	aulogging.Logger.Ctx(ctx).Debug().Printf("fetching all values from cache")
 	values := make([]Entity, 0)
 	var firstError error
-	c.rangeLive(func(_ string, entry *memoryEntry) bool {
-		vPtr, err := unmarshal[Entity](entry.value)
+	c.rangeLive(func(_ string, entry *storedEntry[any]) bool {
+		vPtr, err := decode[Entity](entry.value)
 		if err != nil {
 			firstError = err
 			return false
@@ -111,17 +96,20 @@ func (c *memoryCache[Entity]) Set(
 	retention time.Duration,
 ) error {
 	aulogging.Logger.Ctx(ctx).Debug().Printf("setting value of '%s' in cache", key)
+	if bytes, ok := asBytes(value); ok {
+		// Byte-slice fast path: store a raw copy instead of the base64 JSON
+		// encoding. The clone keeps the cached bytes independent of the
+		// caller's slice, matching the copy semantics of the JSON path.
+		c.put(key, slices.Clone(bytes), retention)
+		return nil
+	}
 	jsonBytes, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	entry := &memoryEntry{value: string(jsonBytes)}
-	if retention > 0 {
-		entry.expiresAt = time.Now().Add(retention)
-		c.hasExpiring.Store(true)
-	}
-	c.store.Store(key, entry)
-	c.maybeSweep()
+	// jsonBytes is freshly allocated, so storing the string form directly
+	// cannot alias any caller-owned memory.
+	c.put(key, string(jsonBytes), retention)
 	return nil
 }
 
@@ -135,7 +123,7 @@ func (c *memoryCache[Entity]) Get(
 		//nolint:nilnil // a cache miss is signalled by a nil value without an error
 		return nil, nil
 	}
-	return unmarshal[Entity](entry.value)
+	return decode[Entity](entry.value)
 }
 
 func (c *memoryCache[Entity]) Remove(
@@ -151,15 +139,11 @@ func (c *memoryCache[Entity]) RemainingRetention(
 	_ context.Context,
 	key string,
 ) (time.Duration, error) {
-	now := time.Now()
-	entry, ok := c.load(key, now)
+	remaining, ok := c.remainingRetention(key, time.Now())
 	if !ok {
 		return 0, nil
 	}
-	if entry.expiresAt.IsZero() {
-		return math.MaxInt64, nil
-	}
-	return entry.expiresAt.Sub(now), nil
+	return remaining, nil
 }
 
 // Close is a no-op for the memory backend. It exists so that code written
@@ -168,74 +152,39 @@ func (c *memoryCache[Entity]) RemainingRetention(
 func (c *memoryCache[Entity]) Close() {
 }
 
-// load returns the live entry for key and removes it if it has expired.
-func (c *memoryCache[Entity]) load(key string, now time.Time) (*memoryEntry, bool) {
-	value, ok := c.store.Load(key)
-	if !ok {
-		return nil, false
-	}
-	entry, ok := value.(*memoryEntry)
-	if !ok {
-		return nil, false
-	}
-	if entry.expired(now) {
-		// Only delete this exact entry; a concurrent Set may have replaced it.
-		c.store.CompareAndDelete(key, entry)
-		return nil, false
-	}
-	return entry, true
-}
-
-// rangeLive calls fn for every live entry and removes expired entries.
-func (c *memoryCache[Entity]) rangeLive(fn func(key string, entry *memoryEntry) bool) {
-	now := time.Now()
-	c.store.Range(func(key, value any) bool {
-		entry, ok := value.(*memoryEntry)
-		if !ok {
-			return true
-		}
-		if entry.expired(now) {
-			c.store.CompareAndDelete(key, entry)
-			return true
-		}
-		name, ok := key.(string)
-		if !ok {
-			return true
-		}
-		return fn(name, entry)
-	})
-}
-
-// maybeSweep removes expired entries that are not looked up again. Sweeps run
-// on the writing goroutine and their cost is amortized over the writes since
-// the previous sweep, so expired entries can at most double the live entries
-// (plus minSweepWrites) between sweeps.
-func (c *memoryCache[Entity]) maybeSweep() {
-	if !c.hasExpiring.Load() {
-		return
-	}
-	writes := c.writesSinceSweep.Add(1)
-	if writes < max(minSweepWrites, c.sweepThreshold.Load()) {
-		return
-	}
-	if !c.sweeping.CompareAndSwap(false, true) {
-		return
-	}
-	defer c.sweeping.Store(false)
-
-	c.writesSinceSweep.Store(0)
-	var remaining int64
-	c.rangeLive(func(string, *memoryEntry) bool {
-		remaining++
-		return true
-	})
-	c.sweepThreshold.Store(remaining)
-}
-
 func unmarshal[Entity any](jsonString string) (*Entity, error) {
 	var value Entity
 	if err := json.Unmarshal([]byte(jsonString), &value); err != nil {
 		return nil, err
 	}
 	return &value, nil
+}
+
+// asBytes reports whether value is a plain []byte, which the memory cache
+// stores raw instead of base64-encoding it into JSON. Named byte-slice types
+// (e.g. type Chart []byte) do not match and fall back to the JSON path.
+func asBytes[Entity any](value Entity) ([]byte, bool) {
+	bytes, ok := any(value).([]byte)
+	return bytes, ok
+}
+
+// decode turns a stored value back into a fresh Entity. Raw byte slices are
+// cloned so every caller gets private bytes; JSON strings are unmarshaled,
+// which copies by construction.
+func decode[Entity any](stored any) (*Entity, error) {
+	var value Entity
+	switch storedValue := stored.(type) {
+	case []byte:
+		target, ok := any(&value).(*[]byte)
+		if !ok {
+			return nil, fmt.Errorf(
+				"cached value is a byte slice but the cache entity is %T", value)
+		}
+		*target = slices.Clone(storedValue)
+		return &value, nil
+	case string:
+		return unmarshal[Entity](storedValue)
+	default:
+		return nil, fmt.Errorf("unexpected stored cache value of type %T", stored)
+	}
 }
